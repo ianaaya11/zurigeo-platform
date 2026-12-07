@@ -19,7 +19,7 @@ import com.zurigeo.vessel.VesselTrackingProperties.Track;
 public record LoiterState(long startMillis, long lastMillis, int reports, double sumLat, double sumLon,
                           double sumSpeed, Integer shipType, boolean emitted,
                           Double firstLat, Double firstLon, Double anchorLat, Double anchorLon,
-                          Double pathMeters, Double lastBearing, Integer turns) {
+                          Double pathMeters, Double lastBearing, Integer turns, Double lengthM) {
 
     public LoiterState {
         pathMeters = pathMeters == null ? 0.0 : pathMeters;
@@ -29,13 +29,13 @@ public record LoiterState(long startMillis, long lastMillis, int reports, double
     public static LoiterState start(AisPosition a) {
         long t = a.timestamp().toEpochMilli();
         return new LoiterState(t, t, 1, a.lat(), a.lon(), a.speedKnots(), a.shipType(), false,
-                a.lat(), a.lon(), a.lat(), a.lon(), 0.0, null, 0);
+                a.lat(), a.lon(), a.lat(), a.lon(), 0.0, null, 0, a.lengthM());
     }
 
     public LoiterState add(AisPosition a, Track track) {
         if (anchorLat == null || anchorLon == null) {           // state from before shape tracking: start measuring here
             return new LoiterState(startMillis, lastMillis, reports, sumLat, sumLon, sumSpeed, shipType, emitted,
-                    a.lat(), a.lon(), a.lat(), a.lon(), 0.0, null, 0).add(a, track);
+                    a.lat(), a.lon(), a.lat(), a.lon(), 0.0, null, 0, lengthM).add(a, track);
         }
         double anchorLat = this.anchorLat;
         double anchorLon = this.anchorLon;
@@ -55,12 +55,13 @@ public record LoiterState(long startMillis, long lastMillis, int reports, double
         }
         return new LoiterState(startMillis, a.timestamp().toEpochMilli(), reports + 1, sumLat + a.lat(),
                 sumLon + a.lon(), sumSpeed + a.speedKnots(), a.shipType() != null ? a.shipType() : shipType, emitted,
-                firstLat, firstLon, anchorLat, anchorLon, path, bearing, turnCount);
+                firstLat, firstLon, anchorLat, anchorLon, path, bearing, turnCount,
+                a.lengthM() != null ? a.lengthM() : lengthM);
     }
 
     public LoiterState markEmitted() {
         return new LoiterState(startMillis, lastMillis, reports, sumLat, sumLon, sumSpeed, shipType, true,
-                firstLat, firstLon, anchorLat, anchorLon, pathMeters, lastBearing, turns);
+                firstLat, firstLon, anchorLat, anchorLon, pathMeters, lastBearing, turns, lengthM);
     }
 
     /**

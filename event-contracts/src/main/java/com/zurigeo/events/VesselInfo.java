@@ -17,10 +17,14 @@ package com.zurigeo.events;
  * @param partnerMmsi     AIS_ENCOUNTER only: the other vessel in the meeting
  * @param partnerShipType AIS_ENCOUNTER only: the ship type the other vessel declares
  * @param smallCraftAlongside SMALL_CRAFT_ALONGSIDE only: small targets next to this vessel in the same image
+ * @param trackId         coastal radar track (station/track) when the vessel has no MMSI: a radar-only target
+ * @param partnerTrackId  AIS_ENCOUNTER only: the other vessel's radar track, when it has no MMSI
+ * @param partnerLengthM  AIS_ENCOUNTER only: the other vessel's size, when known
  */
 public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolean licensed, String source,
                          Integer shipType, Double speedKnots, Integer loiterMinutes, String trackPattern,
-                         String partnerMmsi, Integer partnerShipType, Integer smallCraftAlongside) {
+                         String partnerMmsi, Integer partnerShipType, Integer smallCraftAlongside,
+                         String trackId, String partnerTrackId, Double partnerLengthM) {
 
     public static final int SHIP_TYPE_FISHING = 30;
 
@@ -33,7 +37,7 @@ public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolea
 
     /** Convenience for satellite detections, which carry no behaviour fields. */
     public VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolean licensed, String source) {
-        this(mmsi, aisMatched, lengthM, licensed, source, null, null, null, null, null, null, null);
+        this(mmsi, aisMatched, lengthM, licensed, source, null, null, null, null, null, null, null, null, null, null);
     }
 
     /** Convenience for AIS behaviour detections (loitering, encounters). */
@@ -41,7 +45,16 @@ public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolea
                       Integer shipType, Double speedKnots, Integer loiterMinutes, String trackPattern,
                       String partnerMmsi, Integer partnerShipType) {
         this(mmsi, aisMatched, lengthM, licensed, source, shipType, speedKnots, loiterMinutes, trackPattern,
-                partnerMmsi, partnerShipType, null);
+                partnerMmsi, partnerShipType, null, null, null, null);
+    }
+
+    /** A vessel seen only by coastal radar: no MMSI, no AIS. */
+    public boolean isRadarOnly() {
+        return mmsi == null && trackId != null;
+    }
+
+    public boolean partnerIsRadarOnly() {
+        return partnerMmsi == null && partnerTrackId != null;
     }
 
     public boolean hasSmallCraftAlongside() {
@@ -53,7 +66,7 @@ public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolea
     }
 
     public boolean isEncounter() {
-        return partnerMmsi != null;
+        return partnerMmsi != null || partnerTrackId != null;
     }
 
     public boolean isLoitering() {
@@ -75,6 +88,6 @@ public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolea
     /** Same vessel evidence with the register lookup result filled in. */
     public VesselInfo withLicensed(Boolean licensed) {
         return new VesselInfo(mmsi, aisMatched, lengthM, licensed, source, shipType, speedKnots, loiterMinutes,
-                trackPattern, partnerMmsi, partnerShipType, smallCraftAlongside);
+                trackPattern, partnerMmsi, partnerShipType, smallCraftAlongside, trackId, partnerTrackId, partnerLengthM);
     }
 }

@@ -67,7 +67,32 @@ public final class Fixtures {
     /** A large radar target with {@code canoes} small craft next to it in the same image. */
     public static VesselInfo alongside(String mmsi, Boolean aisMatched, Boolean licensed, int canoes) {
         return new VesselInfo(mmsi, aisMatched, 48.0, licensed, "CLIENT_SAR", null, null, null, null, null, null,
-                canoes);
+                canoes, null, null, null);
+    }
+
+    /** A coastal radar target with no AIS, seen live. */
+    public static VesselInfo radarTarget(String track, Double lengthM) {
+        return new VesselInfo(null, false, lengthM, null, "COASTAL_RADAR", null, 8.0, null, null, null, null, null,
+                track, null, null);
+    }
+
+    /** A coastal radar target with no AIS, loitering. */
+    public static VesselInfo radarLoitering(String track, Double lengthM, int minutes, String pattern) {
+        return new VesselInfo(null, false, lengthM, null, "COASTAL_RADAR", null, 2.0, minutes, pattern, null, null,
+                null, track, null, null);
+    }
+
+    /** An AIS vessel with a coastal radar target (no AIS) alongside it for {@code minutes}. */
+    public static VesselInfo radarAlongside(String mmsi, Integer shipType, Boolean licensed, String track,
+                                            Double trackLengthM, int minutes) {
+        return new VesselInfo(mmsi, true, null, licensed, "AIS+COASTAL_RADAR", shipType, null, minutes, null, null,
+                null, null, null, track, trackLengthM);
+    }
+
+    /** Two coastal radar targets, neither with AIS, alongside each other. */
+    public static VesselInfo radarPair(String track, Double lengthM, String partnerTrack, Double partnerLengthM) {
+        return new VesselInfo(null, false, lengthM, null, "COASTAL_RADAR", null, null, 150, null, null, null, null,
+                track, partnerTrack, partnerLengthM);
     }
 
     public static VesselInfo unknownAis(Double lengthM) {

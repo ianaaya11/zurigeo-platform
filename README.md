@@ -58,7 +58,7 @@ flowchart LR
 | [`event-contracts`](event-contracts) | Versioned Kafka event records shared by every service (`DetectionEvent`, `AlertEvent`, `CaseEvent`, topic names). Plain Java, no framework. |
 | [`enforcement-service`](enforcement-service) | Zones (PostGIS), screening rules, alert deduplication and escalation, case workflow, audit, JWT security, REST API. |
 | [`notification-service`](notification-service) | Routes HIGH alerts to the duty team and case assignments to the officer. Pluggable channels (log, Slack/Teams webhook). |
-| [`vessel-tracking-service`](vessel-tracking-service) | Kafka Streams: space-time join of radar detections with AIS, then a licence lookup against the licensed-vessel register; from AIS alone, loitering with track shape and at-sea encounters between vessels. Emits FISHING detections to enforcement. |
+| [`vessel-tracking-service`](vessel-tracking-service) | Kafka Streams: space-time join of satellite detections with AIS, then a licence lookup against the licensed-vessel register; canoes alongside trawlers per image; coastal radar tracks told apart from AIS vessels; from AIS and radar tracks, loitering with track shape and at-sea encounters. Emits FISHING detections to enforcement. |
 
 Satellite processing stays in Python, where the Earth Engine and GFW tooling lives. Java owns the
 transactional, rule-heavy and multi-user parts.
@@ -117,6 +117,10 @@ not the legal boundaries.
 | FISHING | no AIS match, inside the Inshore Exclusive Zone | `DARK_VESSEL_IEZ`, HIGH |
 | FISHING | canoe-sized target (< 15 m) with no AIS match, in the IEZ or open EEZ | not flagged: canoes carry no AIS, and the IEZ is theirs (still counts in an MPA or closed season) |
 | FISHING | small craft alongside a large vessel in the same image | `SAIKO_SUSPECTED`: HIGH if the vessel is a known fishing vessel or has no AIS match, MEDIUM otherwise |
+| FISHING | coastal radar: a vessel with no AIS that isn't canoe-sized, live | dark-vessel rules above (`DARK_VESSEL_IEZ` HIGH, ...), re-reported every 30 min while tracked |
+| FISHING | coastal radar: a canoe alongside a fishing vessel for 2 h+ | `SAIKO_SUSPECTED`, HIGH, on the same alert as saiko seen in images of that trawler |
+| FISHING | coastal radar: a larger vessel with no AIS meeting another for 2 h+ | `ENCOUNTER_AT_SEA`: HIGH with a fishing vessel, MEDIUM otherwise, anywhere in the EEZ |
+| FISHING | coastal radar: loitering with no AIS in the IEZ / an MPA | canoe-sized: not flagged in the IEZ; ≥ 20 m or trawl-like track: `LOITERING_RESTRICTED` HIGH |
 | FISHING | no AIS match, inside a marine protected area | `DARK_VESSEL_MPA`, HIGH |
 | FISHING | vessel present during a closed season | `CLOSED_SEASON_ACTIVITY`, HIGH |
 | FISHING | no AIS match, elsewhere in the EEZ | `DARK_VESSEL_EEZ`, MEDIUM |
@@ -176,12 +180,25 @@ there, and whether that vessel is licensed:
   and licence-checked like any other and the alert names the trawler. The trawler's own detection is
   not held back.
 - **Encounters (possible transshipment).** Two vessels within 500 m, both ≤ 2 kn, for 2 h+. Step one
-  runs on the by-cell stream the correlation already repartitions (no extra fan-out): each cell keeps a
-  window of slow reports, and a report is compared with other vessels' reports within ±10 min, only in
-  its *home* cell so each contact comes out once. Step two re-keys contacts by vessel pair and strings
-  them into a meeting; one `AIS_ENCOUNTER` detection per meeting, the fishing vessel as primary (licence
-  lookup) and the other as partner. Both steps tolerate the two vessels' reports arriving in any order,
-  because differently keyed vessels sit on different partitions.
+  keys slow positions by grid cell (plus neighbour cells within 500 m; only slow reports, so the topic
+  is small): each cell keeps a window of them, and a report is compared with other vessels' reports
+  within ±10 min, only in its *home* cell so each contact comes out once. Step two re-keys contacts by
+  vessel pair; one `AIS_ENCOUNTER` detection per continuous stretch, the fishing vessel as primary
+  (licence lookup) and the other as partner.
+- **No ordering assumptions.** Differently keyed vessels sit on different partitions, so one vessel's
+  reports can be processed long before the other's, and a pair across a cell border gets its contacts
+  from two cells processed at different times. The pair state keeps the contact minutes themselves and
+  recomputes the stretch around each new one. Two bugs taught this, both found only on a real cluster
+  (TopologyTestDriver processes synchronously): keeping just each vessel's latest report, and treating
+  contacts that arrive "too early" as a previous meeting. Both orders now have tests.
+- **Coastal radar tracks.** A shore station follows every target, canoes included, every few seconds.
+  A track the station already fused with AIS is just another position report for that MMSI. Any other
+  track is compared with AIS (within 150 m, ±3 min) over its **first** five updates: if three sat on the
+  same AIS vessel it is that vessel's own echo and is dropped, otherwise it is an independent target
+  with a `radar:<station>/<track>` identity. Deciding from the start matters: a canoe that comes out and
+  ties up alongside a trawler stays a separate vessel, which is exactly the saiko case. Independent
+  targets run through the same loitering, track-shape and encounter rules as AIS vessels, and one that
+  isn't canoe-sized is reported live as a vessel with no AIS.
 - **Exactly-once** (`exactly_once_v2`): state, output and offsets commit atomically, so a restart can't
   double-emit or lose a detection. The register is a compacted topic read as a `GlobalKTable`.
 - **State survives upgrades.** State-store values are JSON records; fields added later are nullable
@@ -202,11 +219,13 @@ The software adds seconds to minutes; the satellite data decides the rest.
 | Image processed and delivered | GFW radar detections: ~5 days; own/commercial radar: ~1–3 hours |
 | AIS correlation | ≤ ~10 min (waits for late AIS); ≤ 30 min if the AIS feed stalls |
 | Screening, alert and notification | seconds |
+| Coastal radar (where a station covers the area) | live: a vessel with no AIS is flagged within its first updates |
 
 With Global Fishing Watch data this is **investigative intelligence** (days later: patterns, evidence,
 patrol planning). With tasked commercial radar it is **hours**, fast enough to send a patrol. An
 AIS-visible vessel loitering in a restricted zone, or meeting another vessel at sea, is flagged **as
-soon as the 2-hour threshold is reached**, from AIS alone; dark vessels always need a satellite pass.
+soon as the 2-hour threshold is reached**, from AIS alone. Dark vessels need a satellite pass, or a coastal
+radar station: inshore, where canoes and most saiko happen, that makes it **live**.
 
 ## Design decisions
 
@@ -247,12 +266,13 @@ Stated plainly rather than hidden:
 3. **The AIS watermark is per stream task.** A partition whose cells get little AIS traffic advances
    slowly, so its detections fall back to "AIS status unknown" after 30 min (the safe direction: no
    false "dark" leads). A feed-wide watermark (heartbeat topic broadcast to every task) would fix it.
-4. **Small boats need the right sensor.** Saiko detection only works with a source that resolves
-   canoes, and only for the moment of the image; continuous coverage would need coastal radar tracks
-   (a radar track id standing in for the MMSI would let loitering and encounters run on canoes too).
-   When AIS gives no dimensions, a canoe right next to a trawler can still take its MMSI: a one-to-one
-   assignment of AIS identities per pass would close that. Track-shape thresholds are fixed rules, not
-   a trained classifier.
+4. **Small boats need the right sensor.** In images, saiko detection needs a source that resolves
+   canoes and only sees the moment of the image; coastal radar sees it continuously but only within
+   station range (tens of nautical miles). A radar track whose first updates coincide with an AIS
+   vessel is taken as that vessel's echo, so a canoe launched from alongside a trawler would be missed
+   until the station splits the track. When AIS gives no dimensions, a canoe right next to a trawler
+   can still take its MMSI in an image: a one-to-one assignment of AIS identities per pass would close
+   that. Track-shape thresholds are fixed rules, not a trained classifier.
 5. Repeated radar sightings of the same unmatched hull across passes (dark vessels holding position),
    with an offshore-infrastructure exclusion layer first (Jubilee, TEN and Sankofa platforms are
    permanent radar targets).
@@ -262,13 +282,14 @@ Stated plainly rather than hidden:
 ## Testing
 
 ```bash
-./gradlew build      # 128 tests; integration tests need Docker
+./gradlew build      # 142 tests; integration tests need Docker
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
   machine, event validation, notification routing and de-duplication, AIS matching and grid cells,
   loitering (declared type vs behaviour, track shape, port areas, repeat offenders), encounters,
-  small craft (canoes not flagged on their own, saiko clusters, size-aware AIS matching).
+  small craft (canoes not flagged on their own, saiko clusters, size-aware AIS matching), coastal
+  radar (AIS echoes dropped, live dark targets, canoes meeting trawlers), contacts in any order.
 - **Stream tests (TopologyTestDriver, in memory):** the whole Kafka Streams topology including
   repartitioning, state stores, wall-clock punctuation and the GlobalKTable join.
 - **Integration tests (Testcontainers, real PostGIS and Kafka):** a detection over Kafka raises an

@@ -15,7 +15,8 @@ public final class DetectionDtos {
                                 String mmsi, Boolean aisMatched, Double vesselLengthM, Boolean vesselLicensed,
                                 String vesselSource, Integer shipType, Double speedKnots, Integer loiterMinutes,
                                 String trackPattern, String partnerMmsi, Integer partnerShipType,
-                                Integer smallCraftAlongside,
+                                Integer smallCraftAlongside, String trackId, String partnerTrackId,
+                                Double partnerLengthM,
                                 Outcome outcome, String zoneCode, Long alertId) {
 
         public static DetectionView of(Detection d) {
@@ -24,7 +25,8 @@ public final class DetectionDtos {
                     d.getDistrict(), d.getKind(), d.getConfidence(), d.getMmsi(), d.getAisMatched(),
                     d.getVesselLengthM(), d.getVesselLicensed(), d.getVesselSource(), d.getShipType(),
                     d.getSpeedKnots(), d.getLoiterMinutes(), d.getTrackPattern(), d.getPartnerMmsi(),
-                    d.getPartnerShipType(), d.getSmallCraftAlongside(), d.getOutcome(),
+                    d.getPartnerShipType(), d.getSmallCraftAlongside(), d.getTrackId(),
+                    d.getPartnerTrackId(), d.getPartnerLengthM(), d.getOutcome(),
                     d.getZone() == null ? null : d.getZone().getCode(),
                     d.getAlert() == null ? null : d.getAlert().getId());
         }

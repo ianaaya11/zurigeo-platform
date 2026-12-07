@@ -25,7 +25,7 @@ import com.zurigeo.events.Topics;
 public class TopicReadinessGate implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(TopicReadinessGate.class);
-    private static final List<String> TOPICS = List.of(Topics.VESSEL_DETECTIONS, Topics.AIS_POSITIONS,
+    private static final List<String> TOPICS = List.of(Topics.VESSEL_DETECTIONS, Topics.AIS_POSITIONS, Topics.RADAR_TRACKS,
             Topics.LICENSED_VESSELS, Topics.DETECTIONS);
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 

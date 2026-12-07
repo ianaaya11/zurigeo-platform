@@ -27,6 +27,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param track                how a loitering track's shape is classified
  * @param encounter            when two vessels count as meeting at sea
  * @param smallCraft           small boats next to a large vessel in one image (saiko)
+ * @param coastalRadar         how coastal radar tracks are told apart from AIS-carrying vessels
  */
 @ConfigurationProperties("zurigeo.vessel")
 public record VesselTrackingProperties(
@@ -46,7 +47,8 @@ public record VesselTrackingProperties(
         @DefaultValue("4") int loiterMinReports,
         @DefaultValue Track track,
         @DefaultValue Encounter encounter,
-        @DefaultValue SmallCraft smallCraft) {
+        @DefaultValue SmallCraft smallCraft,
+        @DefaultValue CoastalRadar coastalRadar) {
 
     public VesselTrackingProperties {
         double maxTravelMeters = baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds();
@@ -57,9 +59,12 @@ public record VesselTrackingProperties(
         if (aisRetention.compareTo(matchWindow.multipliedBy(2)) < 0) {
             throw new IllegalStateException("zurigeo.vessel.ais-retention must cover the match window");
         }
-        // Encounters reuse the by-cell stream, whose AIS fan-out reaches borderMarginMeters into neighbour cells.
-        if (encounter.maxDistanceMeters() > baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds()) {
-            throw new IllegalStateException("zurigeo.vessel.encounter.max-distance-meters exceeds the AIS border fan-out");
+        // Radar tracks are checked against the AIS on the by-cell stream, which reaches borderMarginMeters
+        // into neighbour cells.
+        double associationReach = coastalRadar.associationMeters()
+                + knotsToMps(maxSpeedKnots) * coastalRadar.associationSkew().toSeconds();
+        if (associationReach > baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds()) {
+            throw new IllegalStateException("zurigeo.vessel.coastal-radar association reach exceeds the AIS border fan-out");
         }
     }
 
@@ -79,6 +84,37 @@ public record VesselTrackingProperties(
 
         public static Track defaults() {
             return new Track(200, 60, 2, 0.5, 1000);
+        }
+    }
+
+    /**
+     * Coastal radar also sees vessels that broadcast AIS. A track the station did not fuse with AIS
+     * itself is compared with nearby AIS over its first {@code decidePoints} updates: if at least
+     * {@code associateMinMatches} sat on the same AIS vessel, it is that vessel's own echo and is
+     * dropped; otherwise it is an independent target with its own identity. Deciding from the START of
+     * the track matters: a canoe that later ties up alongside a trawler must stay a separate vessel.
+     *
+     * @param associationMeters    a radar point this close to an AIS report (plus travel in between) matches it
+     * @param associationSkew      AIS reports at most this far apart in time from the radar point are compared
+     * @param decidePoints         updates used to decide; earlier ones are not passed on (seconds of data)
+     * @param associateMinMatches  matches with one MMSI among them that make the track that vessel's echo
+     * @param targetReportInterval an independent target that isn't canoe-sized is reported this often
+     */
+    public record CoastalRadar(
+            @DefaultValue("150") double associationMeters,
+            @DefaultValue("3m") Duration associationSkew,
+            @DefaultValue("5") int decidePoints,
+            @DefaultValue("3") int associateMinMatches,
+            @DefaultValue("30m") Duration targetReportInterval) {
+
+        public CoastalRadar {
+            if (associateMinMatches > decidePoints) {
+                throw new IllegalStateException("zurigeo.vessel.coastal-radar.associate-min-matches exceeds decide-points");
+            }
+        }
+
+        public static CoastalRadar defaults() {
+            return new CoastalRadar(150, Duration.ofMinutes(3), 5, 3, Duration.ofMinutes(30));
         }
     }
 
@@ -143,7 +179,8 @@ public record VesselTrackingProperties(
     public static VesselTrackingProperties defaults() {
         return new VesselTrackingProperties(0.1, Duration.ofMinutes(10), 500, 2.0, 10, 25, Duration.ofMinutes(30),
                 Duration.ofDays(7), Duration.ofSeconds(5), 3, 5, Duration.ofHours(2), Duration.ofMinutes(30), 4,
-                Track.defaults(), Encounter.defaults(), SmallCraft.defaults());
+                Track.defaults(), Encounter.defaults(), SmallCraft.defaults(),
+                CoastalRadar.defaults());
     }
 
     public static double knotsToMps(double knots) {

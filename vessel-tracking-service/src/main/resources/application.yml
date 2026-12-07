@@ -62,3 +62,9 @@ zurigeo:
       large-min-length-m: 20
       alongside-meters: 200
       settle: 1m                    # wait for the rest of the pass before counting
+    coastal-radar:                  # shore radar tracks: told apart from AIS vessels' own echoes
+      association-meters: 150
+      association-skew: 3m
+      decide-points: 5              # decided from the start of the track
+      associate-min-matches: 3
+      target-report-interval: 30m   # how often an independent non-canoe target is reported

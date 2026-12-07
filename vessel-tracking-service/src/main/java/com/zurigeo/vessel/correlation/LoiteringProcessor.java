@@ -12,6 +12,7 @@ import org.apache.kafka.streams.state.KeyValueStore;
 import com.zurigeo.events.AisPosition;
 import com.zurigeo.events.DetectionEvent;
 import com.zurigeo.events.Domains;
+import com.zurigeo.events.RadarTrackPoint;
 import com.zurigeo.events.VesselInfo;
 import com.zurigeo.vessel.VesselTrackingProperties;
 
@@ -28,6 +29,8 @@ public class LoiteringProcessor implements Processor<String, AisPosition, String
 
     public static final String STORE = "loiter-state";
     public static final String KIND = "AIS_LOITERING";
+    /** The same behaviour, seen by coastal radar on a vessel without AIS. */
+    public static final String RADAR_KIND = "RADAR_LOITERING";
 
     private final VesselTrackingProperties props;
     private ProcessorContext<String, DetectionEvent> context;
@@ -75,9 +78,11 @@ public class LoiteringProcessor implements Processor<String, AisPosition, String
         LocalDate from = start.atZone(ZoneOffset.UTC).toLocalDate();
         LocalDate to = end.atZone(ZoneOffset.UTC).toLocalDate();
         int minutes = (int) (s.durationMillis() / 60_000);
+        boolean radar = RadarTrackPoint.isRadarIdentity(mmsi);           // a coastal radar target without AIS
         return new DetectionEvent("ais-loiter:" + mmsi + ":" + s.startMillis(), "ais", Domains.FISHING, end, from, to,
-                s.centroidLat(), s.centroidLon(), 0, null, null, KIND, 0.8,
-                new VesselInfo(mmsi, true, null, null, "AIS", s.shipType(),
-                        Math.round(s.averageSpeed() * 10) / 10.0, minutes, pattern, null, null));
+                s.centroidLat(), s.centroidLon(), 0, null, null, radar ? RADAR_KIND : KIND, 0.8,
+                new VesselInfo(radar ? null : mmsi, !radar, s.lengthM(), null, radar ? RadarTrackProcessor.SOURCE : "AIS",
+                        s.shipType(), Math.round(s.averageSpeed() * 10) / 10.0, minutes, pattern, null, null, null,
+                        radar ? RadarTrackPoint.trackOf(mmsi) : null, null, null));
     }
 }

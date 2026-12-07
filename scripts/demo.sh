@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end demo against the docker compose stack:
 #   zones -> mining detections (REST) -> vessels (radar + AIS via Kafka Streams: matching, loitering,
-#   track shape, at-sea encounters, canoes alongside trawlers) -> alerts
+#   track shape, at-sea encounters, canoes alongside trawlers, coastal radar tracks) -> alerts
 #   -> escalation -> case workflow -> audit -> notifications
 #
 #   ./gradlew build -x test && docker compose up --build -d && ./scripts/demo.sh
@@ -118,6 +118,28 @@ echo '627000001|{"mmsi":"627000001","vesselName":"Nana Ama","licenceNumber":"FV-
 } | produce zurigeo.vessel-detections.v1
 CANOE="sar-canoe1-$RUN"
 
+# Coastal radar (continuous, sees boats without AIS). Lines: station|track|time|lat|lon|knots|length
+radar_track() {
+  while IFS='|' read -r st tr when lat lon kn len; do
+    echo "$st/$tr|{\"stationId\":\"$st\",\"trackId\":\"$tr\",\"timestamp\":\"$when\",\"lat\":$lat,\"lon\":$lon,\"speedKnots\":$kn,\"lengthM\":$len}"
+  done
+}
+at() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
+NOW=$(( $(date +%s) / 60 * 60 ))
+{
+  # An unlicensed trawler on AIS, drifting for 2.5 h ...
+  for m in $(seq 0 5 150); do ping 627000005 "$(at $((LOITER_START + m * 60)))" 4.5500 -2.3000 30; done
+} | sed 's/"speedKnots":3,/"speedKnots":0.3,/' | produce zurigeo.ais-positions.v1
+{
+  # ... and a 9 m canoe the radar picks up 2 km out, which comes in and ties up alongside it.
+  for m in 0 1 2 3 4; do echo "GH-TAKORADI|T-118-$RUN|$(at $((LOITER_START + m * 60)))|4.$((568 - m * 3))|-2.30|6|9"; done
+  for m in $(seq 5 5 150); do echo "GH-TAKORADI|T-118-$RUN|$(at $((LOITER_START + m * 60)))|4.5503|-2.30|0.3|9"; done
+  # A 40 m vessel with no AIS, live inside the IEZ (one update a minute here; a station sends one every few seconds).
+  for m in 6 5 4 3 2 1; do echo "GH-TEMA|T-7-$RUN|$(at $((NOW - m * 60)))|5.05|-0.95|9|40"; done
+} | radar_track | produce zurigeo.radar-tracks.v1
+DARK_LIVE_ID="radar:GH-TEMA/T-7-$RUN:$(( (NOW - 2 * 60) * 1000 ))"       # reported once its 5th update decides it
+RADAR_MEET_ID="ais-encounter:627000005:radar:GH-TAKORADI/T-118-$RUN:$(( (LOITER_START + 300) * 1000 ))"
+
 outcome() {                                     # outcome ID [SECONDS]: wait until enforcement has screened it
   for _ in $(seq 1 "${2:-30}"); do
     local r
@@ -138,6 +160,10 @@ LOITER=$(outcome "$LOITER_ID" | jq -r .alertId)
 MEET_ID="ais-encounter:627000003:636000444:$((LOITER_START * 1000))"
 outcome "$MEET_ID" | jq -r '"  \(.detectionId): \(.mmsi) (type \(.shipType)) alongside \(.partnerMmsi) (type \(.partnerShipType)) for \(.loiterMinutes) min -> \(.outcome)"'
 MEET=$(outcome "$MEET_ID" | jq -r .alertId)
+outcome "$DARK_LIVE_ID" | jq -r '"  \(.detectionId): coastal radar, \(.vesselLengthM) m, AIS matched=\(.aisMatched) -> \(.outcome)"'
+DARK_LIVE=$(outcome "$DARK_LIVE_ID" | jq -r .alertId)
+outcome "$RADAR_MEET_ID" | jq -r '"  \(.detectionId): \(.mmsi) alongside radar track \(.partnerTrackId) (\(.partnerLengthM) m) for \(.loiterMinutes) min -> \(.outcome)"'
+RADAR_MEET=$(outcome "$RADAR_MEET_ID" | jq -r .alertId)
 outcome "$CANOE" | jq -r '"  \(.detectionId): \(.vesselLengthM) m next to the trawler, AIS matched=\(.aisMatched) mmsi=\(.mmsi) -> \(.outcome)"'
 outcome "sar-canoe-iez-$RUN" | jq -r '"  \(.detectionId): \(.vesselLengthM) m, AIS matched=\(.aisMatched) in the IEZ -> \(.outcome)"'
 echo "  (pass clustering waits ~1 min for the rest of the satellite pass...)"
@@ -148,6 +174,8 @@ call GET "/api/alerts/$UNLIC" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)
 call GET "/api/alerts/$LOITER" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 call GET "/api/alerts/$MEET" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 call GET "/api/alerts/$SAIKO" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
+call GET "/api/alerts/$DARK_LIVE" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
+call GET "/api/alerts/$RADAR_MEET" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 
 bold "Case workflow"
 CASE=$(call POST /api/cases "$ANALYST" "{\"alertId\":$DARK,\"notes\":\"Request Navy patrol check\"}" | jq -r .id)
@@ -170,6 +198,6 @@ call GET "/api/cases/$CASE/history" "$ANALYST" \
 
 bold "Notifications sent (notification-service log channel)"
 sleep 2
-$NOTIFY_LOGS 2>/dev/null | grep 'notifications' | tail -10 | sed 's/^.*notifications *: /  /'
+$NOTIFY_LOGS 2>/dev/null | grep 'notifications' | tail -12 | sed 's/^.*notifications *: /  /'
 
 bold "Done. API docs: $API/swagger-ui.html"

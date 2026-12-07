@@ -20,10 +20,12 @@ import com.zurigeo.events.AisPosition;
 import com.zurigeo.events.DetectionEvent;
 import com.zurigeo.events.Domains;
 import com.zurigeo.events.LicensedVessel;
+import com.zurigeo.events.RadarTrackPoint;
 import com.zurigeo.events.Topics;
 import com.zurigeo.events.VesselDetectionEvent;
 import com.zurigeo.events.VesselInfo;
 import com.zurigeo.vessel.VesselTrackingProperties;
+import com.zurigeo.vessel.correlation.AssociationProcessor;
 import com.zurigeo.vessel.correlation.CellInput;
 import com.zurigeo.vessel.correlation.Contact;
 import com.zurigeo.vessel.correlation.Correlated;
@@ -37,19 +39,27 @@ import com.zurigeo.vessel.correlation.PassClusterProcessor;
 import com.zurigeo.vessel.correlation.PendingCluster;
 import com.zurigeo.vessel.correlation.PendingDetection;
 import com.zurigeo.vessel.correlation.ProximityProcessor;
+import com.zurigeo.vessel.correlation.RadarHint;
+import com.zurigeo.vessel.correlation.RadarTrackOutput;
+import com.zurigeo.vessel.correlation.RadarTrackProcessor;
+import com.zurigeo.vessel.correlation.RadarTrackState;
 
 /**
  * <pre>
  * vessel-detections ─┬─ (+ SMALL_CRAFT_ALONGSIDE derived per pass, see below) ──┐
  *                    ├─ already AIS-matched by the source (GFW) ────────────────┐
  *                    └─ unmatched ─▶ key by cell ─┐                            │
- * ais-positions ─┬▶ key by cell (+ border cells) ─┴▶ repartition ┬▶ correlate ┴▶ ⋈ licensed-vessels ─┐
- *                │                                                 └▶ proximity ▶ repartition by pair     │
- *                │                                                      ▶ encounters ▶ ⋈ licensed-vessels ─┤
- *                └▶ key by MMSI ▶ repartition ▶ loitering + track shape ▶ ⋈ licensed-vessels ───────────────┴▶ detections
+ * ais-positions ─┬▶ key by cell (+ border cells) ─┴▶ repartition ┬▶ correlate ┴▶ ⋈ licensed-vessels ───────┐
+ * radar-tracks ──┼▶ radar-only: own cell ────────────────────────┘└▶ associate ▶ repartition by track       │
+ *                │                                                    ▶ AIS echo? drop : independent target ─┼▶ dark targets
+ *                │      positions = AIS + radar fused with AIS + independent radar targets                   │
+ *                └▶ positions ┬▶ key by identity ▶ repartition ▶ loitering + track shape ▶ ⋈ licensed ─────────┤
+ *                             └▶ slow only, key by cell (+500 m) ▶ repartition ▶ proximity                     │
+ *                                       ▶ repartition by pair ▶ encounters ▶ ⋈ licensed ──────────────────────┴▶ detections
  *
  * vessel-detections ▶ key by cell (small craft + border cells) ▶ repartition ▶ pass clustering ▶ back to the top
  * </pre>
+ * An identity is an MMSI, or {@code radar:<station>/<track>} for a coastal radar target without AIS.
  * Built as a plain function of a StreamsBuilder so tests run it in TopologyTestDriver, no broker.
  */
 public final class VesselTrackingTopology {
@@ -87,6 +97,13 @@ public final class VesselTrackingTopology {
         builder.addStateStore(Stores.keyValueStoreBuilder(
                 Stores.persistentKeyValueStore(PassClusterProcessor.PENDING_STORE),
                 Serdes.String(), JsonSerde.of(PendingCluster.class)));
+        builder.addStateStore(Stores.windowStoreBuilder(
+                Stores.persistentWindowStore(AssociationProcessor.STORE, AssociationProcessor.RETENTION,
+                        props.coastalRadar().associationSkew().multipliedBy(2), true),
+                Serdes.String(), JsonSerde.of(AisPosition.class)));
+        builder.addStateStore(Stores.keyValueStoreBuilder(
+                Stores.persistentKeyValueStore(RadarTrackProcessor.STORE),
+                Serdes.String(), JsonSerde.of(RadarTrackState.class)));
         builder.addStateStore(Stores.keyValueStoreBuilder(
                 Stores.persistentKeyValueStore(EncounterProcessor.STORE),
                 Serdes.String(), JsonSerde.of(EncounterState.class)));
@@ -137,7 +154,19 @@ public final class VesselTrackingTopology {
                 .flatMap((k, a) -> cells.cellsWithin(a.lat(), a.lon(), props.borderMarginMeters()).stream()
                         .map(cell -> org.apache.kafka.streams.KeyValue.pair(cell, CellInput.of(a))).toList());
 
-        KStream<String, CellInput> byCell = detectionsByCell.merge(aisByCell)
+        KStream<String, RadarTrackPoint> radarPoints = builder
+                .stream(Topics.RADAR_TRACKS, Consumed.with(Serdes.String(), JsonSerde.of(RadarTrackPoint.class)))
+                .filter((k, r) -> validRadar(r), Named.as("valid-radar"));
+        // A station that already fused the track with AIS tells us who it is: just another position report.
+        KStream<String, AisPosition> radarFused = radarPoints
+                .filter((k, r) -> r.mmsi() != null, Named.as("radar-fused"))
+                .mapValues(r -> new AisPosition(r.mmsi(), r.timestamp(), r.lat(), r.lon(), r.speedKnots(), r.courseDeg(),
+                        null, null, r.lengthM()));
+        KStream<String, CellInput> radarByCell = radarPoints
+                .filter((k, r) -> r.mmsi() == null, Named.as("radar-only"))
+                .map((k, r) -> org.apache.kafka.streams.KeyValue.pair(cells.cellOf(r.lat(), r.lon()), CellInput.of(r)));
+
+        KStream<String, CellInput> byCell = detectionsByCell.merge(aisByCell).merge(radarByCell)
                 .repartition(Repartitioned.<String, CellInput>as("by-cell")
                         .withKeySerde(Serdes.String()).withValueSerde(cellInputSerde)
                         .withNumberOfPartitions(props.partitions()));
@@ -150,25 +179,51 @@ public final class VesselTrackingTopology {
         KStream<String, DetectionEvent> imaged = correlated.merge(preMatched)
                 .leftJoin(register, byMmsi, VesselTrackingTopology::toDetection);
 
-        // AIS-only path: no satellite pass needed. Keyed by MMSI so one task sees a vessel's whole track.
-        KStream<String, DetectionEvent> loitering = aisPositions
+        // Radar-only tracks: an AIS vessel's own echo, or an independent target (its own identity).
+        KStream<String, RadarTrackOutput> radarTracks = byCell
+                .process(() -> new AssociationProcessor(props), Named.as("associate"), AssociationProcessor.STORE)
+                .repartition(Repartitioned.<String, RadarHint>as("by-radar-track")
+                        .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(RadarHint.class))
+                        .withNumberOfPartitions(props.partitions()))
+                .process(() -> new RadarTrackProcessor(props), Named.as("radar-tracks"), RadarTrackProcessor.STORE);
+        KStream<String, DetectionEvent> radarTargets = radarTracks
+                .filter((k, o) -> o.target() != null, Named.as("radar-targets"))
+                .mapValues(RadarTrackOutput::target);
+        KStream<String, AisPosition> radarIndependent = radarTracks
+                .filter((k, o) -> o.position() != null, Named.as("radar-positions"))
+                .mapValues(RadarTrackOutput::position);
+
+        // Behaviour rules run on every identified position: AIS, fused radar, independent radar targets.
+        KStream<String, AisPosition> positions = aisPositions.merge(radarFused).merge(radarIndependent);
+        KeyValueMapper<String, DetectionEvent, String> registerKey =
+                (k, e) -> e.vessel().mmsi() == null ? NO_MMSI : e.vessel().mmsi();
+
+        // No satellite pass needed. Keyed by identity so one task sees a vessel's whole track.
+        KStream<String, DetectionEvent> loitering = positions
                 .selectKey((k, a) -> a.mmsi())
                 .repartition(Repartitioned.<String, AisPosition>as("by-mmsi")
                         .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(AisPosition.class))
                         .withNumberOfPartitions(props.partitions()))
                 .process(() -> new LoiteringProcessor(props), Named.as("loitering"), LoiteringProcessor.STORE)
-                .leftJoin(register, (k, e) -> e.vessel().mmsi(), VesselTrackingTopology::withLicence);
+                .leftJoin(register, registerKey, VesselTrackingTopology::withLicence);
 
-        // Encounters: proximity on the by-cell stream (no extra fan-out), then one task per vessel pair.
-        KStream<String, DetectionEvent> encounters = byCell
+        // Encounters: slow positions to their cell (+ neighbours within reach), then one task per vessel pair.
+        VesselTrackingProperties.Encounter enc = props.encounter();
+        KStream<String, DetectionEvent> encounters = positions
+                .filter((k, a) -> a.speedKnots() != null && a.speedKnots() <= enc.maxSpeedKnots(), Named.as("slow"))
+                .flatMap((k, a) -> cells.cellsWithin(a.lat(), a.lon(), enc.maxDistanceMeters()).stream()
+                        .map(cell -> org.apache.kafka.streams.KeyValue.pair(cell, a)).toList(), Named.as("slow-by-cell"))
+                .repartition(Repartitioned.<String, AisPosition>as("by-cell-proximity")
+                        .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(AisPosition.class))
+                        .withNumberOfPartitions(props.partitions()))
                 .process(() -> new ProximityProcessor(props), Named.as("proximity"), ProximityProcessor.STORE)
                 .repartition(Repartitioned.<String, Contact>as("by-pair")
                         .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(Contact.class))
                         .withNumberOfPartitions(props.partitions()))
                 .process(() -> new EncounterProcessor(props), Named.as("encounters"), EncounterProcessor.STORE)
-                .leftJoin(register, (k, e) -> e.vessel().mmsi(), VesselTrackingTopology::withLicence);
+                .leftJoin(register, registerKey, VesselTrackingTopology::withLicence);
 
-        KStream<String, DetectionEvent> out = imaged.merge(loitering).merge(encounters)
+        KStream<String, DetectionEvent> out = imaged.merge(loitering).merge(encounters).merge(radarTargets)
                 .selectKey((k, e) -> e.detectionId());
 
         out.to(Topics.DETECTIONS, Produced.with(Serdes.String(), JsonSerde.of(DetectionEvent.class)));
@@ -211,7 +266,16 @@ public final class VesselTrackingTopology {
         return new DetectionEvent(d.detectionId(), d.sweepId(), Domains.FISHING, d.detectedAt(), day, day,
                 d.lat(), d.lon(), 0, null, null, d.kind() == null ? "SAR_VESSEL" : d.kind(), d.confidence(),
                 new VesselInfo(c.mmsi(), c.aisMatched(), d.lengthM(), licensed(c, reg), d.source(), null, null, null,
-                        null, null, null, d.smallCraftAlongside()));
+                        null, null, null, d.smallCraftAlongside(), null, null, null));
+    }
+
+    private static boolean validRadar(RadarTrackPoint r) {
+        boolean ok = r != null && r.stationId() != null && r.trackId() != null && r.timestamp() != null
+                && r.lat() >= -90 && r.lat() <= 90 && r.lon() >= -180 && r.lon() <= 180;
+        if (!ok) {
+            log.warn("Dropping invalid radar track point: {}", r);
+        }
+        return ok;
     }
 
     private static boolean valid(VesselDetectionEvent d) {

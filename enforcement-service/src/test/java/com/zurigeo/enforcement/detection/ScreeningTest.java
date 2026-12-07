@@ -8,6 +8,10 @@ import static com.zurigeo.enforcement.support.Fixtures.dark;
 import static com.zurigeo.enforcement.support.Fixtures.encounter;
 import static com.zurigeo.enforcement.support.Fixtures.loitering;
 import static com.zurigeo.enforcement.support.Fixtures.mining;
+import static com.zurigeo.enforcement.support.Fixtures.radarAlongside;
+import static com.zurigeo.enforcement.support.Fixtures.radarLoitering;
+import static com.zurigeo.enforcement.support.Fixtures.radarPair;
+import static com.zurigeo.enforcement.support.Fixtures.radarTarget;
 import static com.zurigeo.enforcement.support.Fixtures.unknownAis;
 import static com.zurigeo.enforcement.support.Fixtures.vessel;
 import static com.zurigeo.enforcement.support.Fixtures.zone;
@@ -291,6 +295,75 @@ class ScreeningTest {
         }
 
         @Nested
+        class CoastalRadar {
+
+            private static final int CARGO = 70;
+
+            @Test
+            void aLiveTargetWithoutAisFollowsTheDarkVesselRules() {
+                Verdict inIez = screening.screen(vessel("r1", 5.05, -0.95, radarTarget("GH-TEMA/T-7", 40.0)),
+                        List.of(eez, iez));
+                assertThat(inIez.alertType()).isEqualTo(AlertType.DARK_VESSEL_IEZ);
+                assertThat(inIez.message()).contains("tracked by coastal radar").contains("~40 m")
+                        .contains("track GH-TEMA/T-7");
+                assertThat(screening.screen(vessel("r2", 4.0, -1.0, radarTarget("GH-TEMA/T-8", null)), List.of(eez))
+                        .alertType()).isEqualTo(AlertType.DARK_VESSEL_EEZ);
+            }
+
+            @Test
+            void aCanoeWorkingTheIezIsNormalButALargeVesselWithoutAisLoiteringThereIsHigh() {
+                assertThat(screening.screen(vessel("r1", 5.1, -0.8, radarLoitering("GH-TAK/T-55", 9.0, 150, "MANOEUVRING")),
+                        List.of(eez, iez)).outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+                assertThat(screening.screen(vessel("r2", 5.1, -0.8, radarLoitering("GH-TAK/T-56", 9.0, 150, null)),
+                        List.of(eez, iez, mpa)).alertType()).isEqualTo(AlertType.LOITERING_RESTRICTED);  // not in an MPA
+                Verdict dark = screening.screen(vessel("r3", 5.1, -0.8,
+                        radarLoitering("GH-TAK/T-60", 38.0, 150, "STATIONARY")), List.of(eez, iez));
+                assertThat(dark.severity()).isEqualTo(Severity.HIGH);
+                assertThat(dark.message()).contains("(no AIS)").contains("track GH-TAK/T-60");
+                assertThat(dark.alertKey()).endsWith("TRACK:GH-TAK/T-60");
+            }
+
+            @Test
+            void aCanoeAlongsideAFishingVesselForHoursIsSaikoOnTheTrawlersAlert() {
+                Verdict v = screening.screen(vessel("r1", 4.5, -1.7,
+                        radarAlongside("627000070", 30, false, "GH-TAK/T-118", 9.0, 145)), List.of(eez));
+                assertThat(v.alertType()).isEqualTo(AlertType.SAIKO_SUSPECTED);
+                assertThat(v.severity()).isEqualTo(Severity.HIGH);
+                assertThat(v.message()).contains("MMSI 627000070 (declared fishing, not licensed)")
+                        .contains("radar track GH-TAK/T-118 (~9 m, no AIS)").contains("saiko");
+                // Same alert as saiko seen in a satellite image of the same trawler.
+                Verdict fromImage = screening.screen(vessel("s1", 4.5, -1.7,
+                        alongside("627000070", true, false, 2)), List.of(eez));
+                assertThat(v.alertKey()).isEqualTo(fromImage.alertKey());
+            }
+
+            @Test
+            void aLargerVesselWithoutAisMeetingAnotherIsATransshipmentLead() {
+                Verdict withTrawler = screening.screen(vessel("r1", 4.5, -1.7,
+                        radarAlongside("627000070", 30, null, "GH-TAK/T-200", 60.0, 150)), List.of(eez));
+                assertThat(withTrawler.alertType()).isEqualTo(AlertType.ENCOUNTER_AT_SEA);
+                assertThat(withTrawler.severity()).isEqualTo(Severity.HIGH);
+                assertThat(withTrawler.message()).contains("with a vessel showing no AIS");
+                Verdict withCargo = screening.screen(vessel("r2", 4.5, -1.7,
+                        radarAlongside("636000001", CARGO, null, "GH-TAK/T-201", null, 150)), List.of(eez));
+                assertThat(withCargo.severity()).isEqualTo(Severity.MEDIUM);           // still flagged: no AIS
+            }
+
+            @Test
+            void canoesTogetherOrTradingWithACargoShipInTheOpenEezAreNotLeads() {
+                assertThat(screening.screen(vessel("r1", 4.5, -1.7,
+                        radarPair("GH-TAK/T-1", 9.0, "GH-TAK/T-2", 10.0)), List.of(eez, iez)).outcome())
+                        .isEqualTo(Outcome.NOT_FLAGGED);
+                assertThat(screening.screen(vessel("r2", 4.5, -1.7,
+                        radarAlongside("636000001", CARGO, null, "GH-TAK/T-3", 9.0, 150)), List.of(eez)).outcome())
+                        .isEqualTo(Outcome.NOT_FLAGGED);
+                assertThat(screening.screen(vessel("r3", 4.5, -1.7,
+                        radarPair("GH-TAK/T-4", 9.0, "GH-TAK/T-5", 45.0)), List.of(eez)).severity())
+                        .isEqualTo(Severity.MEDIUM);
+            }
+        }
+
+        @Nested
         class Encounters {
 
             private final Zone port = active("GH-TEMA-ANCH", ZoneType.PORT_AREA);
@@ -378,7 +451,9 @@ class ScreeningTest {
         void alertsNeverCallAVesselIllegal() {
             for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0), loitering("1", 70, null, 150),
                     loitering("1", 70, null, 150, "MANOEUVRING"), encounter("1", 30, false, "2", 70, 150),
-                    alongside("1", true, false, 2), alongside(null, false, null, 2), dark(9))) {
+                    alongside("1", true, false, 2), alongside(null, false, null, 2), dark(9),
+                    radarTarget("S/T", 40.0), radarLoitering("S/T", 38.0, 150, null),
+                    radarAlongside("1", 30, false, "S/T", 9.0, 150), radarPair("S/1", 9.0, "S/2", 45.0))) {
                 for (var zones : List.of(List.of(eez), List.of(eez, iez), List.of(eez, mpa))) {
                     String msg = screening.screen(vessel("v", 5.0, -0.8, v), zones).message();
                     assertThat(msg.toLowerCase()).doesNotContain("illegal");

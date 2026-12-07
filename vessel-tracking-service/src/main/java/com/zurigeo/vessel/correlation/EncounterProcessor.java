@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.processor.PunctuationType;
@@ -17,20 +18,23 @@ import org.apache.kafka.streams.state.KeyValueStore;
 
 import com.zurigeo.events.DetectionEvent;
 import com.zurigeo.events.Domains;
+import com.zurigeo.events.RadarTrackPoint;
 import com.zurigeo.events.VesselInfo;
 import com.zurigeo.vessel.VesselTrackingProperties;
 
 /**
- * Second half of encounter detection, keyed by vessel pair: strings {@link Contact}s into a meeting
- * and emits one AIS_ENCOUNTER detection once it has lasted {@code minDuration}. A gap longer than
- * {@code maxGap} ends the meeting; contacts arriving again later start a new one.
+ * Second half of encounter detection, keyed by vessel pair: strings {@link Contact}s into meetings
+ * and emits one AIS_ENCOUNTER detection once a continuous stretch (no gap over {@code maxGap}) has
+ * lasted {@code minDuration}. Contacts may arrive in any order: see {@link EncounterState}.
  *
- * <p>The fishing vessel, if exactly one party declares fishing, becomes the detection's primary
- * vessel (licence lookup, alert wording); the other is the partner.
+ * <p>The primary vessel (licence lookup, alert wording) is the AIS fishing vessel if there is one,
+ * else an AIS vessel; the other is the partner. A party may be a coastal radar target without AIS
+ * ({@code radar:} identity): then the detection carries its track id instead of an MMSI.
  */
 public class EncounterProcessor implements Processor<String, Contact, String, DetectionEvent> {
 
-    public static final String STORE = "encounter-state";
+    /** Renamed from "encounter-state" when the state changed shape: a fresh store, no old JSON to read. */
+    public static final String STORE = "encounter-runs";
     public static final String KIND = "AIS_ENCOUNTER";
     private static final Duration KEEP_ENDED = Duration.ofDays(1);
 
@@ -54,47 +58,68 @@ public class EncounterProcessor implements Processor<String, Contact, String, De
     public void process(Record<String, Contact> record) {
         Contact c = record.value();
         String pair = record.key();
-        long t = c.timeMillis();
-        long gap = cfg.maxGap().toMillis();
-        maxSeenMillis = Math.max(maxSeenMillis, t);
+        maxSeenMillis = Math.max(maxSeenMillis, c.timeMillis());
         EncounterState state = states.get(pair);
-        if (state == null || t > state.lastMillis() + gap) {
-            state = EncounterState.start(c);            // first contact, or they met again after parting
-        } else if (t < state.startMillis() - gap || state.alreadyHas(c)) {
-            return;                                     // late contact of an earlier meeting, or a duplicate
-        } else {
-            state = state.add(c);
+        if (state == null) {
+            state = EncounterState.empty();
         }
-        if (!state.emitted() && state.contacts() >= cfg.minContacts()
-                && state.durationMillis() >= cfg.minDuration().toMillis()) {
-            context.forward(new Record<>(pair, toDetection(c.mmsiA(), c.mmsiB(), state), record.timestamp()));
-            state = state.markEmitted();
+        if (state.knows(c)) {
+            return;                                     // the same minute, seen from the other vessel's report
+        }
+        state = state.add(c);
+        if (state.knows(c)) {                           // false only if older than a day: dropped
+            Optional<EncounterState.Stretch> report = state.toReport(c.timeMillis(), cfg);
+            if (report.isPresent()) {
+                context.forward(new Record<>(pair, toDetection(c.mmsiA(), c.mmsiB(), state, report.get()),
+                        record.timestamp()));
+                state = state.withReported(report.get());
+            } else {
+                state = state.widenReported(c.timeMillis(), cfg.maxGap().toMillis());
+            }
         }
         states.put(pair, state);
     }
 
-    static DetectionEvent toDetection(String mmsiA, String mmsiB, EncounterState s) {
-        boolean bIsTheFishingOne = isFishing(s.shipTypeB()) && !isFishing(s.shipTypeA());
-        String primary = bIsTheFishingOne ? mmsiB : mmsiA;
-        String partner = bIsTheFishingOne ? mmsiA : mmsiB;
-        Integer primaryType = bIsTheFishingOne ? s.shipTypeB() : s.shipTypeA();
-        Integer partnerType = bIsTheFishingOne ? s.shipTypeA() : s.shipTypeB();
-        Instant start = Instant.ofEpochMilli(s.startMillis());
-        Instant end = Instant.ofEpochMilli(s.lastMillis());
+    static DetectionEvent toDetection(String idA, String idB, EncounterState s, EncounterState.Stretch run) {
+        // Primary: the AIS fishing vessel if there is one, else an AIS vessel, else A. The other is the partner.
+        boolean bFirst = rank(idB, s.shipTypeB()) > rank(idA, s.shipTypeA());
+        String primary = bFirst ? idB : idA;
+        String partner = bFirst ? idA : idB;
+        Integer primaryType = bFirst ? s.shipTypeB() : s.shipTypeA();
+        Integer partnerType = bFirst ? s.shipTypeA() : s.shipTypeB();
+        Double primaryLength = bFirst ? s.lengthB() : s.lengthA();
+        Double partnerLength = bFirst ? s.lengthA() : s.lengthB();
+        boolean primaryRadar = RadarTrackPoint.isRadarIdentity(primary);
+        boolean partnerRadar = RadarTrackPoint.isRadarIdentity(partner);
+        Instant start = Instant.ofEpochMilli(run.startMillis());
+        Instant end = Instant.ofEpochMilli(run.endMillis());
         LocalDate from = start.atZone(ZoneOffset.UTC).toLocalDate();
         LocalDate to = end.atZone(ZoneOffset.UTC).toLocalDate();
-        int minutes = (int) (s.durationMillis() / 60_000);
-        return new DetectionEvent("ais-encounter:" + mmsiA + ":" + mmsiB + ":" + s.startMillis(), "ais",
+        int minutes = (int) (run.durationMillis() / 60_000);
+        String source = primaryRadar || partnerRadar ? "AIS+COASTAL_RADAR" : "AIS";
+        if (primaryRadar && partnerRadar) {
+            source = RadarTrackProcessor.SOURCE;
+        }
+        return new DetectionEvent("ais-encounter:" + idA + ":" + idB + ":" + run.startMillis(), "ais",
                 Domains.FISHING, end, from, to, s.centroidLat(), s.centroidLon(), 0, null, null, KIND, 0.8,
-                new VesselInfo(primary, true, null, null, "AIS", primaryType, null, minutes, null, partner,
-                        partnerType));
+                new VesselInfo(primaryRadar ? null : primary, !primaryRadar, primaryLength, null, source, primaryType,
+                        null, minutes, null, partnerRadar ? null : partner, partnerType, null,
+                        primaryRadar ? RadarTrackPoint.trackOf(primary) : null,
+                        partnerRadar ? RadarTrackPoint.trackOf(partner) : null, partnerLength));
+    }
+
+    private static int rank(String id, Integer shipType) {
+        if (RadarTrackPoint.isRadarIdentity(id)) {
+            return 0;
+        }
+        return isFishing(shipType) ? 2 : 1;
     }
 
     private static boolean isFishing(Integer shipType) {
         return shipType != null && shipType == VesselInfo.SHIP_TYPE_FISHING;
     }
 
-    /** Meetings long over. Kept a day after the last contact so late contacts don't restart them. */
+    /** Pairs with no contact for a day. Keeps the store bounded to recent pairs. */
     private void evictEnded() {
         if (maxSeenMillis == 0) {
             return;

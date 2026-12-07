@@ -29,6 +29,7 @@ public class StreamsConfiguration {
         return new KafkaAdmin.NewTopics(
                 TopicBuilder.name(Topics.VESSEL_DETECTIONS).partitions(p).replicas(replicas).build(),
                 TopicBuilder.name(Topics.AIS_POSITIONS).partitions(p).replicas(replicas).build(),
+                TopicBuilder.name(Topics.RADAR_TRACKS).partitions(p).replicas(replicas).build(),
                 TopicBuilder.name(Topics.LICENSED_VESSELS).partitions(1).replicas(replicas)
                         .config(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT).build(),
                 TopicBuilder.name(Topics.DETECTIONS).partitions(p).replicas(replicas).build());

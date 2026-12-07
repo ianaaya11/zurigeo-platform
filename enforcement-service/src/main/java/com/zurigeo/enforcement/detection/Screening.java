@@ -107,6 +107,10 @@ public class Screening {
                         "Loitering inside port/anchorage area " + port.get().getName());
             }
             Optional<Zone> restrictedZone = iez.or(() -> mpa);
+            if (v.isRadarOnly() && isSmallCraft(v) && mpa.isEmpty() && iez.isPresent()) {
+                return Verdict.noAlert(Outcome.NOT_FLAGGED, iez.get(),
+                        "Canoe-sized radar target working in the IEZ, which is reserved for canoes");
+            }
             if (restrictedZone.isPresent()) {
                 return loitering(d, v, restrictedZone.get(), vessel);
             }
@@ -171,13 +175,17 @@ public class Screening {
      */
     private Verdict loitering(DetectionEvent d, VesselInfo v, Zone zone, String vessel) {
         boolean knownFishing = v.declaresFishing() || v.licensed() != null;
-        Severity severity = knownFishing || v.movesLikeFishing() ? Severity.HIGH : Severity.MEDIUM;
+        boolean largeWithoutAis = v.isRadarOnly() && v.lengthM() != null && v.lengthM() >= props.industrialLengthM();
+        Severity severity = knownFishing || v.movesLikeFishing() || largeWithoutAis ? Severity.HIGH : Severity.MEDIUM;
         String speed = v.speedKnots() == null ? "" : String.format(Locale.ROOT, ", average %.1f kn", v.speedKnots());
-        String message = "%s (declared %s%s) spent %s at fishing speed%s%s inside %s (%s), %s"
-                .formatted(vessel, declaredType(v.shipType()), licence(v), hours(v.loiterMinutes()), speed,
-                        track(v.trackPattern()), zone.getName(), zone.getCode(), window(d));
-        String key = "%s:%s:MMSI:%s".formatted(Domain.FISHING, AlertType.LOITERING_RESTRICTED,
-                v.mmsi() == null ? "unknown" : v.mmsi());
+        String message = "%s (%s%s) spent %s at fishing speed%s%s inside %s (%s), %s"
+                .formatted(vessel, v.isRadarOnly() ? "no AIS" : "declared " + declaredType(v.shipType()), licence(v),
+                        hours(v.loiterMinutes()), speed, track(v.trackPattern()), zone.getName(), zone.getCode(),
+                        window(d));
+        String key = v.isRadarOnly()
+                ? "%s:%s:TRACK:%s".formatted(Domain.FISHING, AlertType.LOITERING_RESTRICTED, v.trackId())
+                : "%s:%s:MMSI:%s".formatted(Domain.FISHING, AlertType.LOITERING_RESTRICTED,
+                        v.mmsi() == null ? "unknown" : v.mmsi());
         return new Verdict(Outcome.FLAGGED, AlertType.LOITERING_RESTRICTED, severity, key, zone, message);
     }
 
@@ -188,21 +196,63 @@ public class Screening {
      * ship-to-ship transfers (bunkering) are routine. Keyed per vessel pair.
      */
     private Verdict encounter(DetectionEvent d, VesselInfo v, Optional<Zone> restricted, Zone eezOrFirst) {
-        boolean fishingInvolved = v.declaresFishing() || v.partnerDeclaresFishing() || v.licensed() != null;
         Zone zone = restricted.orElse(eezOrFirst);
-        String what = "MMSI %s (declared %s%s) and MMSI %s (declared %s) stayed alongside each other for %s at "
-                + "drifting speed inside %s (%s), %s";
-        String message = what.formatted(v.mmsi(), declaredType(v.shipType()), licence(v), v.partnerMmsi(),
-                declaredType(v.partnerShipType()), hours(v.loiterMinutes()), zone.getName(), zone.getCode(), window(d));
-        if (!fishingInvolved && restricted.isEmpty()) {
-            return Verdict.noAlert(Outcome.NOT_FLAGGED, zone, message + ": no fishing vessel involved");
+        String together = "%s and %s stayed alongside each other for %s at drifting speed inside %s (%s), %s"
+                .formatted(party(v.mmsi(), v.trackId(), v.shipType(), v.lengthM(), licence(v)),
+                        party(v.partnerMmsi(), v.partnerTrackId(), v.partnerShipType(), v.partnerLengthM(), ""),
+                        hours(v.loiterMinutes()), zone.getName(), zone.getCode(), window(d));
+        String pairKey = "%s:%s:PAIR:%s".formatted(Domain.FISHING, AlertType.ENCOUNTER_AT_SEA, pair(v));
+
+        if (v.partnerIsRadarOnly()) {
+            // Coastal radar: the partner broadcasts no AIS. The primary is an AIS vessel unless both are radar-only.
+            boolean partnerCanoe = isSmall(v.partnerLengthM());
+            if (v.isRadarOnly()) {
+                if (partnerCanoe && isSmall(v.lengthM())) {
+                    return Verdict.noAlert(Outcome.NOT_FLAGGED, zone, together + ": canoes working together");
+                }
+                return new Verdict(Outcome.FLAGGED, AlertType.ENCOUNTER_AT_SEA, Severity.MEDIUM, pairKey, zone,
+                        together + ": vessels without AIS meeting at sea");
+            }
+            boolean aisFishing = v.declaresFishing() || v.licensed() != null;
+            if (partnerCanoe && aisFishing) {
+                String key = "%s:%s:MMSI:%s".formatted(Domain.FISHING, AlertType.SAIKO_SUSPECTED, v.mmsi());
+                return new Verdict(Outcome.FLAGGED, AlertType.SAIKO_SUSPECTED, Severity.HIGH, key, zone,
+                        together + ": possible transfer of catch to canoes at sea (saiko)");
+            }
+            if (!partnerCanoe) {
+                return new Verdict(Outcome.FLAGGED, AlertType.ENCOUNTER_AT_SEA,
+                        aisFishing ? Severity.HIGH : Severity.MEDIUM, pairKey, zone,
+                        together + ": possible at-sea transshipment with a vessel showing no AIS");
+            }
+            // A canoe alongside a non-fishing ship (trading, supplies): judged like two non-fishing vessels.
         }
-        Severity severity = fishingInvolved ? Severity.HIGH : Severity.MEDIUM;
-        String a = v.mmsi().compareTo(v.partnerMmsi()) < 0 ? v.mmsi() : v.partnerMmsi();
-        String b = a.equals(v.mmsi()) ? v.partnerMmsi() : v.mmsi();
-        String key = "%s:%s:PAIR:%s|%s".formatted(Domain.FISHING, AlertType.ENCOUNTER_AT_SEA, a, b);
-        return new Verdict(Outcome.FLAGGED, AlertType.ENCOUNTER_AT_SEA, severity, key, zone,
-                message + ": possible at-sea transshipment");
+        boolean fishingInvolved = v.declaresFishing() || v.partnerDeclaresFishing() || v.licensed() != null;
+        if (!fishingInvolved && restricted.isEmpty()) {
+            return Verdict.noAlert(Outcome.NOT_FLAGGED, zone, together + ": no fishing vessel involved");
+        }
+        return new Verdict(Outcome.FLAGGED, AlertType.ENCOUNTER_AT_SEA,
+                fishingInvolved ? Severity.HIGH : Severity.MEDIUM, pairKey, zone,
+                together + ": possible at-sea transshipment");
+    }
+
+    /** "MMSI 627000500 (declared fishing, not licensed)" or "radar track GH-TAK/T-118 (~9 m, no AIS)". */
+    private static String party(String mmsi, String trackId, Integer shipType, Double lengthM, String licence) {
+        if (mmsi == null && trackId != null) {
+            String size = lengthM == null ? "" : String.format(Locale.ROOT, "~%.0f m, ", lengthM);
+            return "radar track %s (%sno AIS)".formatted(trackId, size);
+        }
+        return "MMSI %s (declared %s%s)".formatted(mmsi, declaredType(shipType), licence);
+    }
+
+    /** Both identities, in a fixed order, so either vessel being primary gives the same alert. */
+    private static String pair(VesselInfo v) {
+        String a = v.mmsi() != null ? v.mmsi() : "radar:" + v.trackId();
+        String b = v.partnerMmsi() != null ? v.partnerMmsi() : "radar:" + v.partnerTrackId();
+        return a.compareTo(b) < 0 ? a + "|" + b : b + "|" + a;
+    }
+
+    private boolean isSmall(Double lengthM) {
+        return lengthM != null && lengthM < props.smallCraftMaxLengthM();
     }
 
     /**
@@ -310,7 +360,8 @@ public class Screening {
         String source = v.source() == null ? "" : v.source().toUpperCase(Locale.ROOT);
         String how = source.endsWith("SAR") ? "Vessel detected by radar"              // GFW_SAR, CLIENT_SAR, ...
                 : source.endsWith("SENTINEL2") || source.endsWith("OPTICAL") ? "Vessel detected by optical imagery"
-                : source.equals("AIS") ? "Vessel"
+                : source.equals("COASTAL_RADAR") ? "Vessel tracked by coastal radar"
+                : source.startsWith("AIS") ? "Vessel"
                 : "Vessel detected";
         StringBuilder sb = new StringBuilder(how);
         if (v.lengthM() != null) {
@@ -318,6 +369,9 @@ public class Screening {
         }
         if (v.mmsi() != null) {
             sb.append(" MMSI ").append(v.mmsi());
+        }
+        if (v.trackId() != null) {
+            sb.append(" (track ").append(v.trackId()).append(")");
         }
         return sb.toString();
     }

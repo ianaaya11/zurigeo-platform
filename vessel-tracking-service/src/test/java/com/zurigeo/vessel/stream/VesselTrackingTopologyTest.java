@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import com.zurigeo.events.AisPosition;
 import com.zurigeo.events.DetectionEvent;
 import com.zurigeo.events.LicensedVessel;
+import com.zurigeo.events.RadarTrackPoint;
 import com.zurigeo.events.Topics;
 import com.zurigeo.events.VesselDetectionEvent;
 import com.zurigeo.vessel.VesselTrackingProperties;
@@ -38,6 +39,7 @@ class VesselTrackingTopologyTest {
     private TestInputTopic<String, VesselDetectionEvent> detections;
     private TestInputTopic<String, AisPosition> ais;
     private TestInputTopic<String, LicensedVessel> register;
+    private TestInputTopic<String, RadarTrackPoint> radarTracks;
     private TestInputTopic<String, String> rawDetections;
     private TestOutputTopic<String, DetectionEvent> out;
 
@@ -58,6 +60,8 @@ class VesselTrackingTopologyTest {
                 JsonSerde.of(AisPosition.class).serializer());
         register = driver.createInputTopic(Topics.LICENSED_VESSELS, new StringSerializer(),
                 JsonSerde.of(LicensedVessel.class).serializer());
+        radarTracks = driver.createInputTopic(Topics.RADAR_TRACKS, new StringSerializer(),
+                JsonSerde.of(RadarTrackPoint.class).serializer());
         rawDetections = driver.createInputTopic(Topics.VESSEL_DETECTIONS, new StringSerializer(), new StringSerializer());
         out = driver.createOutputTopic(Topics.DETECTIONS, Serdes.String().deserializer(),
                 JsonSerde.of(DetectionEvent.class).deserializer());
@@ -309,6 +313,12 @@ class VesselTrackingTopologyTest {
     }
 
     @Test
+    void aMeetingRightOnACellLineIsFound() {
+        alongside("627000003", 30, "636000444", CARGO, 4.600, 0.002, 150, 0.4);  // 4.600 / 0.1 is 45.999...
+        assertThat(encountersOut()).hasSize(1);
+    }
+
+    @Test
     void aMeetingAcrossACellBorderIsReportedOnce() {
         alongside("7", 30, "8", CARGO, 5.0995, 0.001, 150, 0.5);         // 5.0995 and 5.1005: two 0.1° cells
         assertThat(encountersOut()).hasSize(1);
@@ -425,5 +435,102 @@ class VesselTrackingTopologyTest {
         detections.pipeInput("big", target("big", "pass-9", 4.60, -1.00, 50));      // canoes are 11 km away
         passSettles();
         assertThat(alongsideOut()).isEmpty();
+    }
+
+    // ---- coastal radar tracks ---------------------------------------------------------------------
+
+    void radarPoint(String station, String track, Instant t, double lat, double lon, double knots, Double lengthM,
+                    String mmsi) {
+        radarTracks.pipeInput(station + "/" + track,
+                new RadarTrackPoint(station, track, t, lat, lon, knots, null, lengthM, mmsi));
+    }
+
+    void aisSlow(String mmsi, Integer type, Instant t, double lat, double lon) {
+        ais.pipeInput(mmsi, new AisPosition(mmsi, t, lat, lon, 0.4, null, type, "VESSEL " + mmsi));
+    }
+
+    java.util.List<DetectionEvent> ofKind(java.util.List<DetectionEvent> all, String kind) {
+        return all.stream().filter(e -> kind.equals(e.kind())).toList();
+    }
+
+    @Test
+    void aRadarTrackSittingOnAnAisVesselFromTheStartIsItsOwnEchoAndAddsNothing() {
+        for (int m = 0; m <= 150; m += 15) {
+            Instant t = T.plus(Duration.ofMinutes(m));
+            aisSlow("627000060", AisPosition.SHIP_TYPE_FISHING, t, 4.40, -1.60);
+            radarPoint("GH-TAK", "T-1", t.plusSeconds(20), 4.4004, -1.6003, 0.4, 45.0, null);   // ~55 m off: GPS vs radar
+        }
+        var all = out.readValuesToList();
+        assertThat(ofKind(all, "COASTAL_RADAR_TARGET")).isEmpty();
+        assertThat(ofKind(all, "AIS_ENCOUNTER")).isEmpty();                    // no meeting with itself
+        assertThat(ofKind(all, "RADAR_LOITERING")).isEmpty();
+        assertThat(ofKind(all, "AIS_LOITERING")).extracting(e -> e.vessel().mmsi()).containsExactly("627000060");
+    }
+
+    @Test
+    void anIndependentTargetWithoutAisIsReportedLiveAsADarkTargetEveryHalfHour() {
+        for (int m = 0; m <= 65; m += 5) {
+            radarPoint("GH-TEMA", "T-7", T.plus(Duration.ofMinutes(m)), 5.05 + m * 0.0005, -0.95, 9.0, 40.0, null);
+        }
+        var targets = ofKind(out.readValuesToList(), "COASTAL_RADAR_TARGET");
+        assertThat(targets).hasSize(2);                                       // decided at minute 20, again at 50
+        DetectionEvent e = targets.getFirst();
+        assertThat(e.detectedAt()).isEqualTo(T.plus(Duration.ofMinutes(20)));
+        assertThat(e.vessel().mmsi()).isNull();
+        assertThat(e.vessel().aisMatched()).isFalse();
+        assertThat(e.vessel().trackId()).isEqualTo("GH-TEMA/T-7");
+        assertThat(e.vessel().source()).isEqualTo("COASTAL_RADAR");
+        assertThat(e.vessel().lengthM()).isEqualTo(40.0);
+    }
+
+    @Test
+    void aCanoeIsNotReportedOnItsOwnButItsBehaviourIsTrackedUnderItsTrackId() {
+        // One point per 10 min (a real station: every few seconds): the first 5 decide the track, so 3 h in total.
+        for (int m = 0; m <= 180; m += 10) {
+            radarPoint("GH-TAK", "T-55", T.plus(Duration.ofMinutes(m)), 5.10, -0.80 + (m / 10 % 2) * 0.01, 2.5, 9.0,
+                    null);
+        }
+        var all = out.readValuesToList();
+        assertThat(ofKind(all, "COASTAL_RADAR_TARGET")).isEmpty();
+        var loiter = ofKind(all, "RADAR_LOITERING");
+        assertThat(loiter).hasSize(1);
+        assertThat(loiter.getFirst().vessel().mmsi()).isNull();
+        assertThat(loiter.getFirst().vessel().trackId()).isEqualTo("GH-TAK/T-55");
+        assertThat(loiter.getFirst().vessel().lengthM()).isEqualTo(9.0);
+        assertThat(loiter.getFirst().vessel().trackPattern()).isEqualTo("MANOEUVRING");
+    }
+
+    @Test
+    void aCanoeThatComesAlongsideATrawlerMeetsItEvenThoughItEndsUpOnTheTrawlersPosition() {
+        for (int m = 0; m <= 150; m++) {
+            Instant t = T.plus(Duration.ofMinutes(m));
+            if (m % 5 == 0) {
+                aisSlow("627000070", AisPosition.SHIP_TYPE_FISHING, t, 4.50, -1.70);
+            }
+            if (m < 5) {                                                      // first minutes: 2 km out, heading in
+                radarPoint("GH-TAK", "T-118", t, 4.518 - m * 0.002, -1.70, 6.0, 9.0, null);
+            } else if (m % 5 == 0) {
+                radarPoint("GH-TAK", "T-118", t, 4.5003, -1.70, 0.3, 9.0, null);  // tied up alongside (~30 m)
+            }
+        }
+        var meetings = ofKind(out.readValuesToList(), "AIS_ENCOUNTER");
+        assertThat(meetings).hasSize(1);
+        var v = meetings.getFirst().vessel();
+        assertThat(v.mmsi()).isEqualTo("627000070");                          // the trawler is the primary
+        assertThat(v.licensed()).isFalse();
+        assertThat(v.partnerMmsi()).isNull();
+        assertThat(v.partnerTrackId()).isEqualTo("GH-TAK/T-118");
+        assertThat(v.partnerLengthM()).isEqualTo(9.0);
+        assertThat(v.source()).isEqualTo("AIS+COASTAL_RADAR");
+    }
+
+    @Test
+    void aTrackTheStationAlreadyFusedWithAisCountsUnderThatMmsi() {
+        for (int m = 0; m <= 150; m += 15) {
+            radarPoint("GH-TEMA", "T-9", T.plus(Duration.ofMinutes(m)), 5.10 + m * 0.0001, -0.70, 1.5, 120.0, "636000900");
+        }
+        var all = out.readValuesToList();
+        assertThat(ofKind(all, "AIS_LOITERING")).extracting(e -> e.vessel().mmsi()).containsExactly("636000900");
+        assertThat(ofKind(all, "COASTAL_RADAR_TARGET")).isEmpty();
     }
 }
