@@ -235,6 +235,39 @@ class EnforcementFlowIT {
                 .hasMessageContaining("append-only");
     }
 
+    @Test
+    void eventsSurviveABrokerOutageThroughTheOutbox() throws Exception {
+        var docker = kafka.getDockerClient();
+        docker.pauseContainerCmd(kafka.getContainerId()).exec();
+        String alertKey;
+        try {
+            // The database path still works with Kafka down: the alert commits, its event waits in the outbox.
+            long alertId = body(post(analyst, "/api/detections", mining("m-outage-" + UUID.randomUUID(), 7.90, -1.90)))
+                    .get("alertId").asLong();
+            alertKey = get(analyst, "/api/alerts/" + alertId).get("alertKey").asString();
+            Thread.sleep(2000);
+            assertThat(jdbc.queryForObject(
+                    "SELECT count(*) FROM outbox WHERE message_key = ? AND published_at IS NULL", Long.class, alertKey))
+                    .isEqualTo(1);
+        } finally {
+            docker.unpauseContainerCmd(kafka.getContainerId()).exec();
+        }
+        // Broker back: the relay delivers it.
+        await(() -> jdbc.queryForObject(
+                "SELECT count(*) FROM outbox WHERE message_key = ? AND published_at IS NOT NULL", Long.class, alertKey)
+                == 1 ? true : null);
+    }
+
+    @Test
+    void aRejectedRequestLeavesNothingInTheOutbox() {
+        long alertId = body(post(analyst, "/api/detections", mining("m-rollback-" + UUID.randomUUID(), 7.30, -1.30)))
+                .get("alertId").asLong();
+        assertThat(post(analyst, "/api/cases", Map.of("alertId", alertId)).getStatusCode().value()).isEqualTo(201);
+        long before = jdbc.queryForObject("SELECT count(*) FROM outbox", Long.class);
+        assertThat(post(analyst, "/api/cases", Map.of("alertId", alertId)).getStatusCode().value()).isEqualTo(409);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox", Long.class)).isEqualTo(before);
+    }
+
     // ---- helpers --------------------------------------------------------------------------------
 
     private String token(String user, String role) {

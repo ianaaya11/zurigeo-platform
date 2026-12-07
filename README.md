@@ -185,8 +185,12 @@ reached**, from AIS alone; dark vessels always need a satellite pass.
 - **Poison messages don't stall a partition.** `ErrorHandlingDeserializer`, exponential-back-off
   retries for transient errors, and a dead-letter topic for malformed records (validation failures
   skip retries).
-- **Events are published only after commit** (`@TransactionalEventListener`), so consumers never
-  hear about an alert that was rolled back.
+- **Transactional outbox.** Alert and case events are written to an `outbox` table in the same
+  transaction as the change, so consumers never hear about a rolled-back alert, and a Kafka outage
+  never loses one. A relay publishes rows in order (waits for the broker's ack; stops the batch at the
+  first failure), uses `FOR UPDATE SKIP LOCKED` so several instances can run it, and exposes a
+  `zurigeo.outbox.pending` gauge to alert on. Delivery is at-least-once; consumers de-duplicate.
+  An integration test pauses the Kafka container, raises an alert, and checks it is delivered on resume.
 - **Audit logs are append-only in the database**, not just in Java: a trigger rejects `UPDATE` and
   `DELETE` on `alert_actions` and `case_history`, so no future code path or ad-hoc SQL can rewrite
   an enforcement decision. An integration test proves it.
@@ -200,8 +204,8 @@ reached**, from AIS alone; dark vessels always need a satellite pass.
 
 Stated plainly rather than hidden:
 
-1. **Event publishing is at-most-once.** If the broker is unreachable right after a commit, the event
-   is logged and lost. The fix is a transactional outbox (table plus relay, or Debezium).
+1. **The outbox relay polls** (every 500 ms). At high volume, change-data-capture (Debezium reading the
+   Postgres WAL) would cut latency and database load.
 2. **Notification de-duplication is in memory**, per instance. It stops redelivery duplicates within
    a run, not across restarts. A shared store (Redis or a table) fixes that.
 3. **The AIS watermark is per stream task.** A partition whose cells get little AIS traffic advances
@@ -218,7 +222,7 @@ Stated plainly rather than hidden:
 ## Testing
 
 ```bash
-./gradlew build      # 98 tests; integration tests need Docker
+./gradlew build      # 103 tests; integration tests need Docker
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
@@ -229,7 +233,8 @@ Stated plainly rather than hidden:
 - **Integration tests (Testcontainers, real PostGIS and Kafka):** a detection over Kafka raises an
   alert and publishes the event after commit; redelivery is idempotent; malformed and invalid records
   reach the DLT; mining detections are judged against a real spatial licence; repeat hits escalate;
-  the full case workflow including 401, 403 and 409 paths; the audit trigger rejects raw-SQL tampering.
+  the full case workflow including 401, 403 and 409 paths; the audit trigger rejects raw-SQL tampering;
+  events survive a Kafka outage via the outbox; a rejected request writes no outbox row.
 
 ## Tech stack
 

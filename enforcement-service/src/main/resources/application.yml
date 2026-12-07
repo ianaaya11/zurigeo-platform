@@ -57,6 +57,11 @@ zurigeo:
   kafka:
     partitions: 3
     replicas: 1
+  outbox:
+    poll-interval: 500ms
+    batch-size: 100
+    send-timeout: 10s
+    retain-published: 7d
 
 ---
 # Local development: `--spring.profiles.active=local`. Never use this profile outside a laptop.
