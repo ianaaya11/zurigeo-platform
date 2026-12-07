@@ -1,5 +1,7 @@
 package com.zurigeo.enforcement.security;
 
+import jakarta.servlet.DispatcherType;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
@@ -34,6 +36,8 @@ public class SecurityConfig {
             .csrf(csrf -> csrf.disable())                       // bearer tokens, no cookies
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
+                // The live feed (SSE) finishes on an async dispatch of a request already authorised.
+                .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                 .requestMatchers("/actuator/health/**", "/actuator/info").permitAll()
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers(HttpMethod.POST, "/dev/token").permitAll()

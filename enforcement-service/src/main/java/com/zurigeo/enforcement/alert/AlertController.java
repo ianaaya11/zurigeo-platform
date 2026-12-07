@@ -1,5 +1,10 @@
 package com.zurigeo.enforcement.alert;
 
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import com.zurigeo.enforcement.live.LiveEvents;
+
 import java.util.List;
 
 import org.springframework.data.domain.Pageable;
@@ -28,9 +33,11 @@ import jakarta.validation.Valid;
 public class AlertController {
 
     private final AlertService service;
+    private final LiveEvents live;
 
-    public AlertController(AlertService service) {
+    public AlertController(AlertService service, LiveEvents live) {
         this.service = service;
+        this.live = live;
     }
 
     @GetMapping
@@ -40,6 +47,15 @@ public class AlertController {
                                       @PageableDefault(size = 20, sort = "lastSeen", direction = Sort.Direction.DESC)
                                       Pageable pageable) {
         return new PagedModel<>(service.search(domain, status, severity, pageable).map(AlertView::of));
+    }
+
+    /**
+     * Live feed for the dashboard: server-sent events named {@code alert} (an AlertEvent) and
+     * {@code case} (a CaseEvent), plus keep-alive comments.
+     */
+    @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream() {
+        return live.subscribe();
     }
 
     @GetMapping("/{id}")

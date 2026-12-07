@@ -227,6 +227,39 @@ class EnforcementFlowIT {
     }
 
     @Test
+    void theLiveFeedPushesNewAlertsToAnOpenDashboardConnection() throws Exception {
+        java.util.concurrent.BlockingQueue<String> lines = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
+        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + port + "/api/alerts/stream"))
+                .header("Authorization", "Bearer " + officer).header("Accept", "text/event-stream").build();
+        var response = client.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.ofLines())
+                .get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(response.statusCode()).isEqualTo(200);
+        Thread reader = Thread.ofVirtual().start(() -> response.body().forEach(lines::add));
+        try {
+            assertThat(lines.poll(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("event:ready");
+            // The feed's consumer joins Kafka in the background and starts at "latest": keep raising new
+            // alerts (each in its own cell) until one comes through.
+            String alertLine = null;
+            for (int i = 0; i < 20 && alertLine == null; i++) {
+                post(analyst, "/api/detections", mining("m-live-" + UUID.randomUUID(), 8.0 + i * 0.05, -2.8));
+                long until = System.currentTimeMillis() + 2_000;
+                String line;
+                while (alertLine == null && (line = lines.poll(until - System.currentTimeMillis(),
+                        java.util.concurrent.TimeUnit.MILLISECONDS)) != null) {
+                    if (line.equals("event:alert")) {
+                        alertLine = lines.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+                    }
+                }
+            }
+            assertThat(alertLine).startsWith("data:").contains("\"domain\":\"MINING\"");
+        } finally {
+            reader.interrupt();
+            client.close();
+        }
+    }
+
+    @Test
     void auditLogsCannotBeRewrittenEvenWithRawSql() {
         body(post(analyst, "/api/detections", mining("m-audit-" + UUID.randomUUID(), 7.50, -1.50)));
         assertThatThrownBy(() -> jdbc.update("UPDATE alert_actions SET actor = 'someone-else'"))
