@@ -1,0 +1,83 @@
+# REST API + detection consumer + outbox relay. Stateless; scale horizontally.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: enforcement-service
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: enforcement-service
+  labels: { app.kubernetes.io/name: enforcement-service }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: enforcement-service }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: enforcement-service }
+    spec:
+      serviceAccountName: enforcement-service
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: app
+          image: zurigeo/enforcement-service:0.1.0
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: zurigeo-config }
+            - secretRef: { name: enforcement-secrets }     # DB_USER, DB_PASSWORD, JWT_SECRET
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 768Mi }                       # no CPU limit: avoid throttling the JVM
+          startupProbe:                                     # Flyway + JPA boot can take a while
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          lifecycle:
+            preStop:                                        # let endpoints/LB drop the pod before shutdown
+              exec: { command: [sleep, "5"] }               # (portable; the sleep action needs k8s 1.29+)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }                # Tomcat work dir
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: enforcement-service
+  labels: { app.kubernetes.io/name: enforcement-service }
+spec:
+  selector: { app.kubernetes.io/name: enforcement-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: enforcement-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: enforcement-service }

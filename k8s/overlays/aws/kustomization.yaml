@@ -1,0 +1,96 @@
+# AWS: EKS in af-south-1 (Cape Town, the closest region to Ghana), Amazon MSK, RDS for PostgreSQL,
+# secrets from AWS Secrets Manager. Replace every <PLACEHOLDER> before applying:
+#   kubectl kustomize k8s/overlays/aws | grep '<'      # lists what is left to fill in
+# Prerequisites in the cluster: AWS Load Balancer Controller, External Secrets Operator, metrics-server,
+# and an EBS CSI StorageClass (default gp3) for the Kafka Streams state volumes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: zurigeo
+resources:
+  - ../../base
+  - external-secrets.yaml
+  - ingress.yaml
+  - hpa.yaml
+images:
+  - name: zurigeo/enforcement-service
+    newName: <ACCOUNT_ID>.dkr.ecr.af-south-1.amazonaws.com/zurigeo/enforcement-service
+    newTag: 0.1.0
+  - name: zurigeo/notification-service
+    newName: <ACCOUNT_ID>.dkr.ecr.af-south-1.amazonaws.com/zurigeo/notification-service
+    newTag: 0.1.0
+  - name: zurigeo/vessel-tracking-service
+    newName: <ACCOUNT_ID>.dkr.ecr.af-south-1.amazonaws.com/zurigeo/vessel-tracking-service
+    newTag: 0.1.0
+configMapGenerator:
+  - name: zurigeo-config
+    behavior: merge
+    literals:
+      # MSK TLS listener (port 9094). For IAM auth instead, add aws-msk-iam-auth and SASL settings.
+      - KAFKA_BOOTSTRAP_SERVERS=<MSK_BROKER_1>:9094,<MSK_BROKER_2>:9094,<MSK_BROKER_3>:9094
+      - SPRING_KAFKA_SECURITY_PROTOCOL=SSL
+      - ZURIGEO_KAFKA_REPLICAS=3
+      # RDS: TLS required. Hardening: sslmode=verify-full with the RDS CA bundle in the image.
+      - DB_URL=jdbc:postgresql://<RDS_ENDPOINT>:5432/zurigeo?sslmode=require
+patches:
+  - target: { kind: Deployment, name: enforcement-service }
+    patch: |-
+      # Spread replicas across availability zones and nodes: one AZ outage can't take the service down.
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints
+        value:
+          - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+              labelSelector: { matchLabels: { app.kubernetes.io/name: enforcement-service } } }
+          - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway,
+              labelSelector: { matchLabels: { app.kubernetes.io/name: enforcement-service } } }
+  - target: { kind: Deployment, name: notification-service }
+    patch: |-
+      # Spread replicas across availability zones and nodes: one AZ outage can't take the service down.
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints
+        value:
+          - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+              labelSelector: { matchLabels: { app.kubernetes.io/name: notification-service } } }
+          - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway,
+              labelSelector: { matchLabels: { app.kubernetes.io/name: notification-service } } }
+  - target: { kind: StatefulSet, name: vessel-tracking-service }
+    patch: |-
+      # Spread replicas across availability zones and nodes: one AZ outage can't take the service down.
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints
+        value:
+          - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+              labelSelector: { matchLabels: { app.kubernetes.io/name: vessel-tracking-service } } }
+          - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway,
+              labelSelector: { matchLabels: { app.kubernetes.io/name: vessel-tracking-service } } }
+  - target: { kind: StatefulSet, name: vessel-tracking-service }
+    patch: |-
+      # A warm standby copy of each task's state on another pod: fail-over without a changelog replay.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: STANDBY_REPLICAS, value: "1" }
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: gp3
+  - target: { kind: Deployment, name: notification-service }
+    patch: |-
+      # Consumers pick up SSL from the shared config as well.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: SPRING_KAFKA_SECURITY_PROTOCOL, valueFrom: { configMapKeyRef: { name: zurigeo-config, key: SPRING_KAFKA_SECURITY_PROTOCOL } } }
+  - target: { kind: StatefulSet, name: vessel-tracking-service }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: SPRING_KAFKA_SECURITY_PROTOCOL, valueFrom: { configMapKeyRef: { name: zurigeo-config, key: SPRING_KAFKA_SECURITY_PROTOCOL } } }
+  - target: { kind: Deployment, name: enforcement-service }
+    patch: |-
+      # The HPA owns the replica count; a fixed value here would reset it on every apply.
+      - op: remove
+        path: /spec/replicas
+  - target: { kind: NetworkPolicy, name: allow-enforcement-http }
+    patch: |-
+      # The ALB (target-type ip) connects from inside the VPC: admit only the VPC CIDR.
+      - op: add
+        path: /spec/ingress/0/from
+        value:
+          - ipBlock: { cidr: <VPC_CIDR> }

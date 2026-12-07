@@ -17,5 +17,7 @@ COPY --from=extract /work/extracted/spring-boot-loader/ ./
 COPY --from=extract /work/extracted/snapshot-dependencies/ ./
 COPY --from=extract /work/extracted/application/ ./
 USER 10001
-# Size the heap from the container's memory limit, not the host's.
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "org.springframework.boot.loader.launch.JarLauncher"]
+# Size the heap from the container's memory limit, not the host's. Set via JAVA_TOOL_OPTIONS (not on the
+# command line) so a deployment can override it, e.g. vessel-tracking leaves room for RocksDB off-heap.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

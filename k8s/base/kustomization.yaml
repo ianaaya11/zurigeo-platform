@@ -1,0 +1,22 @@
+# Environment-neutral manifests. Overlays add infrastructure endpoints, secrets, images and scale.
+#   kubectl kustomize k8s/overlays/local   |   kubectl apply -k k8s/overlays/aws
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: zurigeo
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: zurigeo
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - enforcement.yaml
+  - notification.yaml
+  - vessel-tracking.yaml
+  - network-policy.yaml
+configMapGenerator:
+  # Overlays merge in their endpoints. The hash suffix rolls the pods when config changes.
+  - name: zurigeo-config
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - DB_URL=jdbc:postgresql://postgres:5432/zurigeo
+      - ZURIGEO_KAFKA_REPLICAS=1

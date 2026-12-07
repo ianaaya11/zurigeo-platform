@@ -98,7 +98,12 @@ a rejected officer action), and prints the audit trail and the notifications tha
   to=ama | Case #1 assigned to you | Assigned by adwoa.
 ```
 
-API docs: http://localhost:8080/swagger-ui.html. Zone boundaries in the demo are simplified boxes,
+API docs: http://localhost:8080/swagger-ui.html.
+
+**Kubernetes:** [`k8s/`](k8s) has kustomize manifests: a hardened base (non-root, read-only filesystem,
+probes, disruption budgets, default-deny network policy, a StatefulSet for the Kafka Streams state), a
+`local` overlay for Docker Desktop, and an `aws` overlay for EKS with MSK, RDS, Secrets Manager (via
+External Secrets and IRSA), an HTTPS ALB, autoscaling and zone spreading. See [k8s/README.md](k8s/README.md). Zone boundaries in the demo are simplified boxes,
 not the legal boundaries.
 
 ## Screening rules
@@ -216,8 +221,8 @@ Stated plainly rather than hidden:
 5. Repeated radar sightings of the same unmatched hull across passes (dark vessels holding position),
    with an offshore-infrastructure exclusion layer first (Jubilee, TEN and Sankofa platforms are
    permanent radar targets).
-6. Kubernetes manifests for AWS EKS (MSK for Kafka, RDS for Postgres, secrets in Secrets Manager).
-   Liveness and readiness probes are already exposed at `/actuator/health/{liveness,readiness}`.
+6. Production hardening listed in [k8s/README.md](k8s/README.md#aws-eks): MSK IAM auth, RDS
+   `verify-full` TLS, metrics and log shipping, GitOps deployment.
 
 ## Testing
 
@@ -241,7 +246,8 @@ Stated plainly rather than hidden:
 Java 21 · Spring Boot 4.2 (Web MVC, Data JPA, Security / OAuth2 resource server, Kafka, Actuator) ·
 Kafka Streams (Processor API, state stores, exactly-once) ·
 Hibernate Spatial + JTS · PostgreSQL 17 + PostGIS 3.5 · Flyway · Apache Kafka 4 (KRaft) ·
-Jackson 3 · JUnit 5 + Testcontainers 2 · Gradle (Kotlin DSL) · Docker.
+Jackson 3 · JUnit 5 + Testcontainers 2 · Gradle (Kotlin DSL) · Docker · Kubernetes (kustomize) ·
+AWS (EKS, MSK, RDS, Secrets Manager, ALB).
 
 ## Data notes
 

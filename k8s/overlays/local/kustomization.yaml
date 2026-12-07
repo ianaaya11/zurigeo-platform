@@ -1,0 +1,55 @@
+# Docker Desktop / kind / minikube: in-cluster PostGIS and Kafka, dev secrets, one replica each.
+#   ./gradlew build -x test && docker compose build      # images are shared with Docker Desktop
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n zurigeo port-forward svc/enforcement-service 8080:8080
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: zurigeo
+resources:
+  - ../../base
+  - infra.yaml
+images:
+  - { name: zurigeo/enforcement-service, newTag: local }
+  - { name: zurigeo/notification-service, newTag: local }
+  - { name: zurigeo/vessel-tracking-service, newTag: local }
+secretGenerator:
+  # DEV ONLY. Real environments get these from a secret manager (see overlays/aws).
+  - name: enforcement-secrets
+    literals:
+      - DB_USER=zurigeo
+      - DB_PASSWORD=zurigeo
+      - JWT_SECRET=local-dev-secret-change-me-0123456789abcdef
+  - name: postgres-secrets
+    literals:
+      - POSTGRES_USER=zurigeo
+      - POSTGRES_PASSWORD=zurigeo
+      - POSTGRES_DB=zurigeo
+patches:
+  # Laptop: the third-party Postgres image starts as root, so relax Pod Security to "baseline" here only.
+  - target: { kind: Namespace, name: zurigeo }
+    patch: |-
+      - op: replace
+        path: /metadata/labels/pod-security.kubernetes.io~1enforce
+        value: baseline
+  - target: { kind: Deployment }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target: { kind: StatefulSet, name: vessel-tracking-service }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target: { kind: Deployment, name: enforcement-service }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env
+        value:
+          - { name: DEV_TOKENS_ENABLED, value: "true" }   # POST /dev/token, local only

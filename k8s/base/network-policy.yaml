@@ -1,0 +1,40 @@
+# Deny all inbound traffic to the namespace by default, then open only what is needed.
+# (Kubelet health probes are not affected by NetworkPolicy.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The API is the only thing reachable from outside the namespace (via the ingress / load balancer).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-enforcement-http
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: enforcement-service }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { port: 8080, protocol: TCP }
+---
+# Prometheus (in a namespace labelled monitoring=enabled) may scrape every service's actuator port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-metrics-scrape
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/part-of: zurigeo }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { monitoring: enabled }
+      ports:
+        - { port: 8080, protocol: TCP }
+        - { port: 8081, protocol: TCP }
+        - { port: 8082, protocol: TCP }

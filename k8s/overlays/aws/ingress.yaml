@@ -1,0 +1,25 @@
+# Public HTTPS entry point (AWS Load Balancer Controller). Only the API is routed; the ALB health-checks
+# the readiness endpoint, so a pod that can't reach its database stops receiving traffic.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: zurigeo-api
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:af-south-1:<ACCOUNT_ID>:certificate/<CERT_ID>
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
+spec:
+  ingressClassName: alb
+  rules:
+    - host: <API_HOSTNAME>
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: enforcement-service
+                port: { name: http }

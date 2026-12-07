@@ -23,6 +23,10 @@ management:
     health:
       probes:
         enabled: true
+      group:
+        liveness:
+          include: livenessState, kafkaStreams   # a dead streams engine must restart the pod
+          show-components: always               # shows kafkaStreams UP/DOWN in the probe response
 
 zurigeo:
   vessel:

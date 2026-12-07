@@ -1,0 +1,95 @@
+# Kafka Streams app with local RocksDB state. A StatefulSet + PersistentVolume keeps that state across
+# restarts, so a pod resumes in seconds instead of replaying its changelog topics from Kafka.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vessel-tracking-service
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vessel-tracking-service        # headless: stable pod identities for the StatefulSet
+  labels: { app.kubernetes.io/name: vessel-tracking-service }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/name: vessel-tracking-service }
+  ports:
+    - { name: http, port: 8082, targetPort: http }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: vessel-tracking-service
+  labels: { app.kubernetes.io/name: vessel-tracking-service }
+spec:
+  serviceName: vessel-tracking-service
+  replicas: 2
+  podManagementPolicy: Parallel        # no ordering needed; Kafka assigns the work
+  selector:
+    matchLabels: { app.kubernetes.io/name: vessel-tracking-service }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vessel-tracking-service }
+    spec:
+      serviceAccountName: vessel-tracking-service
+      terminationGracePeriodSeconds: 60  # close cleanly: commit offsets and flush state
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001                   # make the state volume writable
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: app
+          image: zurigeo/vessel-tracking-service:0.1.0
+          ports:
+            - { name: http, containerPort: 8082 }
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom: { configMapKeyRef: { name: zurigeo-config, key: KAFKA_BOOTSTRAP_SERVERS } }
+            - name: ZURIGEO_KAFKA_REPLICAS
+              valueFrom: { configMapKeyRef: { name: zurigeo-config, key: ZURIGEO_KAFKA_REPLICAS } }
+            - { name: STATE_DIR, value: /var/lib/kafka-streams }
+            - name: JAVA_TOOL_OPTIONS        # RocksDB lives off-heap: give the heap only half the limit
+              value: "-XX:MaxRAMPercentage=50"
+          resources:
+            requests: { cpu: 250m, memory: 768Mi }
+            limits: { memory: 1Gi }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 10
+          livenessProbe:                     # includes Kafka Streams state (see KafkaStreamsHealthIndicator)
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: state, mountPath: /var/lib/kafka-streams }
+            - { name: tmp, mountPath: /tmp }   # RocksDB native library is extracted here
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 2Gi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vessel-tracking-service
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: vessel-tracking-service }
