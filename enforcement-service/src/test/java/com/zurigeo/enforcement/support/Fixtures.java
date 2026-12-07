@@ -51,7 +51,17 @@ public final class Fixtures {
 
     /** A vessel's AIS track showing {@code minutes} at fishing speed. */
     public static VesselInfo loitering(String mmsi, Integer shipType, Boolean licensed, int minutes) {
-        return new VesselInfo(mmsi, true, null, licensed, "AIS", shipType, 1.6, minutes);
+        return loitering(mmsi, shipType, licensed, minutes, null);
+    }
+
+    public static VesselInfo loitering(String mmsi, Integer shipType, Boolean licensed, int minutes, String pattern) {
+        return new VesselInfo(mmsi, true, null, licensed, "AIS", shipType, 1.6, minutes, pattern, null, null);
+    }
+
+    /** Two vessels alongside each other at sea for {@code minutes}; {@code mmsi} is the primary vessel. */
+    public static VesselInfo encounter(String mmsi, Integer shipType, Boolean licensed, String partner,
+                                       Integer partnerType, int minutes) {
+        return new VesselInfo(mmsi, true, null, licensed, "AIS", shipType, null, minutes, null, partner, partnerType);
     }
 
     public static VesselInfo unknownAis(Double lengthM) {

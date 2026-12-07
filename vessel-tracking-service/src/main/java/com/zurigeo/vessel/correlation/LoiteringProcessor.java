@@ -19,6 +19,8 @@ import com.zurigeo.vessel.VesselTrackingProperties;
  * Watches each vessel's AIS track (keyed by MMSI) for a long stretch at fishing speed. Emits one
  * AIS_LOITERING detection per stretch, whatever ship type the vessel declares; enforcement decides
  * whether WHERE it happened matters (IEZ, MPA, port area), because it owns the zone boundaries.
+ * The detection also carries the track's shape ({@link LoiterState#pattern}): a declared cargo ship
+ * that zig-zags like a trawler is a stronger lead than one holding position.
  *
  * <p>No satellite needed, so an AIS-visible vessel can be flagged within hours, not days.
  */
@@ -58,16 +60,16 @@ public class LoiteringProcessor implements Processor<String, AisPosition, String
             return;
         }
         boolean gap = state != null && t - state.lastMillis() > props.loiterMaxGap().toMillis();
-        state = state == null || gap ? LoiterState.start(a) : state.add(a);
+        state = state == null || gap ? LoiterState.start(a) : state.add(a, props.track());
         if (!state.emitted() && state.reports() >= props.loiterMinReports()
                 && state.durationMillis() >= props.loiterMinDuration().toMillis()) {
-            context.forward(new Record<>(mmsi, toDetection(mmsi, state), t));
+            context.forward(new Record<>(mmsi, toDetection(mmsi, state, state.pattern(props.track())), t));
             state = state.markEmitted();
         }
         states.put(mmsi, state);
     }
 
-    static DetectionEvent toDetection(String mmsi, LoiterState s) {
+    static DetectionEvent toDetection(String mmsi, LoiterState s, String pattern) {
         Instant start = Instant.ofEpochMilli(s.startMillis());
         Instant end = Instant.ofEpochMilli(s.lastMillis());
         LocalDate from = start.atZone(ZoneOffset.UTC).toLocalDate();
@@ -76,6 +78,6 @@ public class LoiteringProcessor implements Processor<String, AisPosition, String
         return new DetectionEvent("ais-loiter:" + mmsi + ":" + s.startMillis(), "ais", Domains.FISHING, end, from, to,
                 s.centroidLat(), s.centroidLon(), 0, null, null, KIND, 0.8,
                 new VesselInfo(mmsi, true, null, null, "AIS", s.shipType(),
-                        Math.round(s.averageSpeed() * 10) / 10.0, minutes));
+                        Math.round(s.averageSpeed() * 10) / 10.0, minutes, pattern, null, null));
     }
 }

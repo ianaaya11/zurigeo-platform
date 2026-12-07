@@ -21,6 +21,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param loiterMinDuration    a slow stretch this long becomes a loitering detection
  * @param loiterMaxGap         a reporting gap longer than this breaks the stretch
  * @param loiterMinReports     minimum AIS reports in the stretch (guards against two lonely pings)
+ * @param track                how a loitering track's shape is classified
+ * @param encounter            when two vessels count as meeting at sea
  */
 @ConfigurationProperties("zurigeo.vessel")
 public record VesselTrackingProperties(
@@ -36,7 +38,9 @@ public record VesselTrackingProperties(
         @DefaultValue("5") double loiterMaxSpeedKnots,
         @DefaultValue("2h") Duration loiterMinDuration,
         @DefaultValue("30m") Duration loiterMaxGap,
-        @DefaultValue("4") int loiterMinReports) {
+        @DefaultValue("4") int loiterMinReports,
+        @DefaultValue Track track,
+        @DefaultValue Encounter encounter) {
 
     public VesselTrackingProperties {
         double maxTravelMeters = baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds();
@@ -47,11 +51,58 @@ public record VesselTrackingProperties(
         if (aisRetention.compareTo(matchWindow.multipliedBy(2)) < 0) {
             throw new IllegalStateException("zurigeo.vessel.ais-retention must cover the match window");
         }
+        // Encounters reuse the by-cell stream, whose AIS fan-out reaches borderMarginMeters into neighbour cells.
+        if (encounter.maxDistanceMeters() > baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds()) {
+            throw new IllegalStateException("zurigeo.vessel.encounter.max-distance-meters exceeds the AIS border fan-out");
+        }
+    }
+
+    /**
+     * @param minLegMeters     movement shorter than this from the last leg end is treated as GPS jitter
+     * @param turnDegrees      heading change between two legs that counts as a turn
+     * @param minTurns         this many turns make a track MANOEUVRING
+     * @param maxStraightness  net displacement below this fraction of the path also makes it MANOEUVRING
+     * @param stationaryMeters a track shorter than this is STATIONARY
+     */
+    public record Track(
+            @DefaultValue("200") double minLegMeters,
+            @DefaultValue("60") double turnDegrees,
+            @DefaultValue("2") int minTurns,
+            @DefaultValue("0.5") double maxStraightness,
+            @DefaultValue("1000") double stationaryMeters) {
+
+        public static Track defaults() {
+            return new Track(200, 60, 2, 0.5, 1000);
+        }
+    }
+
+    /**
+     * Two vessels meeting at sea (possible transshipment): both slow, close together, for a long time.
+     *
+     * @param maxDistanceMeters within this distance of each other
+     * @param maxSpeedKnots     both at or below this speed (drifting or holding alongside)
+     * @param maxSkew           the two AIS reports compared may be at most this far apart in time
+     * @param minDuration       contact sustained this long becomes an encounter detection
+     * @param maxGap            no contact for longer than this ends the encounter
+     * @param minContacts       minimum contacts in the encounter (guards against two lonely pings)
+     */
+    public record Encounter(
+            @DefaultValue("500") double maxDistanceMeters,
+            @DefaultValue("2") double maxSpeedKnots,
+            @DefaultValue("10m") Duration maxSkew,
+            @DefaultValue("2h") Duration minDuration,
+            @DefaultValue("30m") Duration maxGap,
+            @DefaultValue("4") int minContacts) {
+
+        public static Encounter defaults() {
+            return new Encounter(500, 2, Duration.ofMinutes(10), Duration.ofHours(2), Duration.ofMinutes(30), 4);
+        }
     }
 
     public static VesselTrackingProperties defaults() {
         return new VesselTrackingProperties(0.1, Duration.ofMinutes(10), 500, 10, 25, Duration.ofMinutes(30),
-                Duration.ofDays(7), Duration.ofSeconds(5), 3, 5, Duration.ofHours(2), Duration.ofMinutes(30), 4);
+                Duration.ofDays(7), Duration.ofSeconds(5), 3, 5, Duration.ofHours(2), Duration.ofMinutes(30), 4,
+                Track.defaults(), Encounter.defaults());
     }
 
     public static double knotsToMps(double knots) {

@@ -43,3 +43,16 @@ zurigeo:
     loiter-min-duration: 2h
     loiter-max-gap: 30m
     loiter-min-reports: 4
+    track:                          # shape of a loitering track
+      min-leg-meters: 200           # shorter moves are GPS jitter
+      turn-degrees: 60
+      min-turns: 2
+      max-straightness: 0.5
+      stationary-meters: 1000
+    encounter:                      # two vessels meeting at sea (possible transshipment)
+      max-distance-meters: 500
+      max-speed-knots: 2
+      max-skew: 10m
+      min-duration: 2h
+      max-gap: 30m
+      min-contacts: 4

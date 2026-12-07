@@ -58,7 +58,7 @@ flowchart LR
 | [`event-contracts`](event-contracts) | Versioned Kafka event records shared by every service (`DetectionEvent`, `AlertEvent`, `CaseEvent`, topic names). Plain Java, no framework. |
 | [`enforcement-service`](enforcement-service) | Zones (PostGIS), screening rules, alert deduplication and escalation, case workflow, audit, JWT security, REST API. |
 | [`notification-service`](notification-service) | Routes HIGH alerts to the duty team and case assignments to the officer. Pluggable channels (log, Slack/Teams webhook). |
-| [`vessel-tracking-service`](vessel-tracking-service) | Kafka Streams: space-time join of radar detections with AIS, then a licence lookup against the licensed-vessel register. Emits FISHING detections to enforcement. |
+| [`vessel-tracking-service`](vessel-tracking-service) | Kafka Streams: space-time join of radar detections with AIS, then a licence lookup against the licensed-vessel register; from AIS alone, loitering with track shape and at-sea encounters between vessels. Emits FISHING detections to enforcement. |
 
 Satellite processing stays in Python, where the Earth Engine and GFW tooling lives. Java owns the
 transactional, rule-heavy and multi-user parts.
@@ -120,8 +120,10 @@ not the legal boundaries.
 | FISHING | no AIS match, elsewhere in the EEZ | `DARK_VESSEL_EEZ`, MEDIUM |
 | FISHING | broadcasting AIS but not on the licensed-vessel register | `UNLICENSED_VESSEL`, HIGH |
 | FISHING | vessel ≥ 20 m inside the IEZ or an MPA, AIS status unknown (coverage gap) | `AIS_UNKNOWN_RESTRICTED`, MEDIUM |
-| FISHING | AIS track: 2 h+ at fishing speed inside the IEZ or an MPA, **whatever ship type it declares** | `LOITERING_RESTRICTED`: HIGH if a known fishing vessel, MEDIUM if it declares something else |
-| FISHING | loitering inside a `PORT_AREA` zone (anchorages, port approaches) | not flagged: waiting to berth |
+| FISHING | AIS track: 2 h+ at fishing speed inside the IEZ or an MPA, **whatever ship type it declares** | `LOITERING_RESTRICTED`: HIGH if a known fishing vessel **or the track zig-zags/circles like one**, MEDIUM otherwise |
+| FISHING | two vessels within 500 m of each other at ≤ 2 kn for 2 h+, a fishing vessel among them | `ENCOUNTER_AT_SEA`, HIGH: possible at-sea transshipment |
+| FISHING | the same, two non-fishing vessels: inside the IEZ or an MPA / in the open EEZ | `ENCOUNTER_AT_SEA`, MEDIUM / not flagged (bunkering is routine) |
+| FISHING | loitering or a meeting inside a `PORT_AREA` zone (anchorages, port approaches) | not flagged: waiting to berth |
 | FISHING | outside every zone | `OUTSIDE_JURISDICTION` |
 
 - **Judged on imagery dates, not today.** Ground mined while a licence was live is not flagged after
@@ -156,10 +158,27 @@ there, and whether that vessel is licensed:
   is a known IUU tactic, so behaviour counts, not the label. Enforcement decides whether the location
   matters (IEZ, MPA, port area), because it owns the zone boundaries; one alert per vessel, so a repeat
   loiterer escalates. No satellite pass needed: flagged within hours of the activity.
+- **Track shape.** The same per-vessel state measures the track in legs of ≥ 200 m (shorter moves are
+  GPS jitter): path length, turns of ≥ 60°, and how far it ended up from where it started. It is
+  `STATIONARY` (< 1 km covered), `MANOEUVRING` (2+ turns, or back near its start: trawling,
+  purse-seining) or `STRAIGHT` (slow transit). A declared cargo ship that manoeuvres like a trawler
+  moves from MEDIUM to HIGH.
+- **Encounters (possible transshipment).** Two vessels within 500 m, both ≤ 2 kn, for 2 h+. Step one
+  runs on the by-cell stream the correlation already repartitions (no extra fan-out): each cell keeps a
+  window of slow reports, and a report is compared with other vessels' reports within ±10 min, only in
+  its *home* cell so each contact comes out once. Step two re-keys contacts by vessel pair and strings
+  them into a meeting; one `AIS_ENCOUNTER` detection per meeting, the fishing vessel as primary (licence
+  lookup) and the other as partner. Both steps tolerate the two vessels' reports arriving in any order,
+  because differently keyed vessels sit on different partitions.
 - **Exactly-once** (`exactly_once_v2`): state, output and offsets commit atomically, so a restart can't
   double-emit or lose a detection. The register is a compacted topic read as a `GlobalKTable`.
+- **State survives upgrades.** State-store values are JSON records; fields added later are nullable
+  and mean "not measured yet". A test loads state in the previous release's format: the first deploy
+  of track shape crash-looped on exactly that (Jackson 3 rejects a missing primitive), and defaulting
+  to 0 would have placed every vessel at 0°N 0°E.
 - Tested with `TopologyTestDriver` (no broker): matching, late AIS, border cells, stalled feed,
-  register expiry, cargo ships, malformed input.
+  register expiry, cargo ships, malformed input, track shapes, encounters (including reports arriving
+  one vessel at a time and across cell borders).
 
 ## How fast is a vessel flagged?
 
@@ -174,8 +193,8 @@ The software adds seconds to minutes; the satellite data decides the rest.
 
 With Global Fishing Watch data this is **investigative intelligence** (days later: patterns, evidence,
 patrol planning). With tasked commercial radar it is **hours**, fast enough to send a patrol. An
-AIS-visible vessel loitering in a restricted zone is flagged **as soon as the 2-hour threshold is
-reached**, from AIS alone; dark vessels always need a satellite pass.
+AIS-visible vessel loitering in a restricted zone, or meeting another vessel at sea, is flagged **as
+soon as the 2-hour threshold is reached**, from AIS alone; dark vessels always need a satellite pass.
 
 ## Design decisions
 
@@ -216,8 +235,9 @@ Stated plainly rather than hidden:
 3. **The AIS watermark is per stream task.** A partition whose cells get little AIS traffic advances
    slowly, so its detections fall back to "AIS status unknown" after 30 min (the safe direction: no
    false "dark" leads). A feed-wide watermark (heartbeat topic broadcast to every task) would fix it.
-4. **Loitering uses speed only.** Track shape (zig-zag trawl patterns, circling) and encounters
-   between two vessels (transshipment) would sharpen it.
+4. **Encounters need both vessels on AIS.** Saiko (trawlers passing catch to canoes at sea) involves
+   canoes that broadcast no AIS, so it is invisible here; it needs radar or optical detections of small
+   craft next to a trawler. Track-shape thresholds are fixed rules, not a trained classifier.
 5. Repeated radar sightings of the same unmatched hull across passes (dark vessels holding position),
    with an offshore-infrastructure exclusion layer first (Jubilee, TEN and Sankofa platforms are
    permanent radar targets).
@@ -227,12 +247,12 @@ Stated plainly rather than hidden:
 ## Testing
 
 ```bash
-./gradlew build      # 103 tests; integration tests need Docker
+./gradlew build      # 119 tests; integration tests need Docker
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
   machine, event validation, notification routing and de-duplication, AIS matching and grid cells,
-  loitering (declared type vs behaviour, port areas, repeat offenders).
+  loitering (declared type vs behaviour, track shape, port areas, repeat offenders), encounters.
 - **Stream tests (TopologyTestDriver, in memory):** the whole Kafka Streams topology including
   repartitioning, state stores, wall-clock punctuation and the GlobalKTable join.
 - **Integration tests (Testcontainers, real PostGIS and Kafka):** a detection over Kafka raises an

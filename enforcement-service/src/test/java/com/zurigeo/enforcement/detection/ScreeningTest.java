@@ -4,6 +4,7 @@ import static com.zurigeo.enforcement.support.Fixtures.DAY;
 import static com.zurigeo.enforcement.support.Fixtures.active;
 import static com.zurigeo.enforcement.support.Fixtures.ais;
 import static com.zurigeo.enforcement.support.Fixtures.dark;
+import static com.zurigeo.enforcement.support.Fixtures.encounter;
 import static com.zurigeo.enforcement.support.Fixtures.loitering;
 import static com.zurigeo.enforcement.support.Fixtures.mining;
 import static com.zurigeo.enforcement.support.Fixtures.unknownAis;
@@ -22,6 +23,7 @@ import com.zurigeo.enforcement.alert.Severity;
 import com.zurigeo.enforcement.zone.Zone;
 import com.zurigeo.enforcement.zone.ZoneStatus;
 import com.zurigeo.enforcement.zone.ZoneType;
+import com.zurigeo.events.VesselInfo;
 
 class ScreeningTest {
 
@@ -187,6 +189,18 @@ class ScreeningTest {
             }
 
             @Test
+            void aDeclaredCargoShipThatZigZagsLikeATrawlerIsHigh() {
+                Verdict v = screening.screen(vessel("l1", 5.0, -0.8,
+                        loitering("636000777", CARGO, null, 150, "MANOEUVRING")), List.of(eez, iez));
+                assertThat(v.severity()).isEqualTo(Severity.HIGH);
+                assertThat(v.message()).contains("declared cargo").contains("zig-zagging or circling");
+                Verdict holding = screening.screen(vessel("l2", 5.0, -0.8,
+                        loitering("636000778", CARGO, null, 150, "STATIONARY")), List.of(eez, iez));
+                assertThat(holding.severity()).isEqualTo(Severity.MEDIUM);
+                assertThat(holding.message()).contains("holding position");
+            }
+
+            @Test
             void portAndAnchorageAreasSuppressLoitering() {
                 Verdict v = screening.screen(vessel("l1", 5.0, -0.8, loitering("636000777", CARGO, null, 600)),
                         List.of(eez, iez, port));
@@ -210,6 +224,63 @@ class ScreeningTest {
                         List.of(eez, iez)).alertKey();
                 String other = screening.screen(vessel("l3", 5.0, -0.8, loitering("636000888", CARGO, null, 150)),
                         List.of(eez, iez)).alertKey();
+                assertThat(a).isEqualTo(b).isNotEqualTo(other);
+            }
+        }
+
+        @Nested
+        class Encounters {
+
+            private final Zone port = active("GH-TEMA-ANCH", ZoneType.PORT_AREA);
+            private static final int CARGO = 70;
+            private static final int TANKER = 80;
+
+            @Test
+            void aFishingVesselMeetingACarrierAnywhereInTheEezIsHigh() {
+                Verdict v = screening.screen(vessel("e1", 4.0, -1.5,
+                        encounter("627000500", 30, false, "636000500", CARGO, 150)), List.of(eez));
+                assertThat(v.alertType()).isEqualTo(AlertType.ENCOUNTER_AT_SEA);
+                assertThat(v.severity()).isEqualTo(Severity.HIGH);
+                assertThat(v.message()).contains("627000500").contains("declared fishing").contains("not licensed")
+                        .contains("636000500").contains("declared cargo").contains("2.5 h")
+                        .contains("possible at-sea transshipment");
+            }
+
+            @Test
+            void twoNonFishingShipsMeetInTheOpenEezWithoutAnAlertButInTheIezItIsMedium() {
+                VesselInfo bunkering = encounter("636000600", CARGO, null, "636000601", TANKER, 180);
+                assertThat(screening.screen(vessel("e1", 4.0, -1.5, bunkering), List.of(eez)).outcome())
+                        .isEqualTo(Outcome.NOT_FLAGGED);
+                Verdict inIez = screening.screen(vessel("e2", 5.0, -0.8, bunkering), List.of(eez, iez));
+                assertThat(inIez.alertType()).isEqualTo(AlertType.ENCOUNTER_AT_SEA);
+                assertThat(inIez.severity()).isEqualTo(Severity.MEDIUM);
+                assertThat(inIez.zone()).isSameAs(iez);
+            }
+
+            @Test
+            void meetingsInPortOrOutsideJurisdictionAreNotAlerted() {
+                VesselInfo e = encounter("627000500", 30, null, "636000500", CARGO, 150);
+                assertThat(screening.screen(vessel("e1", 5.0, -0.8, e), List.of(eez, iez, port)).outcome())
+                        .isEqualTo(Outcome.NOT_FLAGGED);
+                assertThat(screening.screen(vessel("e2", 2.0, -1.0, e), List.of()).outcome())
+                        .isEqualTo(Outcome.OUTSIDE_JURISDICTION);
+            }
+
+            @Test
+            void anEncounterIsNotAlsoScreenedAsLoitering() {
+                Verdict v = screening.screen(vessel("e1", 5.0, -0.8,
+                        encounter("627000500", 30, true, "636000500", CARGO, 150)), List.of(eez, iez));
+                assertThat(v.alertType()).isEqualTo(AlertType.ENCOUNTER_AT_SEA);
+            }
+
+            @Test
+            void repeatMeetingsOfOnePairLandOnOneAlertWhicheverVesselIsPrimary() {
+                String a = screening.screen(vessel("e1", 4.0, -1.5,
+                        encounter("627000500", 30, null, "636000500", CARGO, 150)), List.of(eez)).alertKey();
+                String b = screening.screen(vessel("e2", 4.3, -1.1,
+                        encounter("636000500", CARGO, null, "627000500", 30, 200)), List.of(eez)).alertKey();
+                String other = screening.screen(vessel("e3", 4.0, -1.5,
+                        encounter("627000500", 30, null, "636000999", CARGO, 150)), List.of(eez)).alertKey();
                 assertThat(a).isEqualTo(b).isNotEqualTo(other);
             }
         }
@@ -243,7 +314,8 @@ class ScreeningTest {
 
         @Test
         void alertsNeverCallAVesselIllegal() {
-            for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0), loitering("1", 70, null, 150))) {
+            for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0), loitering("1", 70, null, 150),
+                    loitering("1", 70, null, 150, "MANOEUVRING"), encounter("1", 30, false, "2", 70, 150))) {
                 for (var zones : List.of(List.of(eez), List.of(eez, iez), List.of(eez, mpa))) {
                     String msg = screening.screen(vessel("v", 5.0, -0.8, v), zones).message();
                     assertThat(msg.toLowerCase()).doesNotContain("illegal");

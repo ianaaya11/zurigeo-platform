@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end demo against the docker compose stack:
-#   zones -> mining detections (REST) -> vessels (radar + AIS via Kafka Streams) -> alerts
+#   zones -> mining detections (REST) -> vessels (radar + AIS via Kafka Streams: matching, loitering,
+#   track shape, at-sea encounters) -> alerts
 #   -> escalation -> case workflow -> audit -> notifications
 #
 #   ./gradlew build -x test && docker compose up --build -d && ./scripts/demo.sh
@@ -91,10 +92,14 @@ echo '627000001|{"mmsi":"627000001","vesselName":"Nana Ama","licenceNumber":"FV-
   ping 627000001 "$LATER" 4.2003 -1.5002 30    # later reports in each cell: the feed has caught up
   ping 627000002 "$LATER" 4.4003 -1.2002 30
   ping 636000009 "$LATER" 5.0503 -0.8102 70    # a cargo ship passing the IEZ cell later (no match)
-  # Declared CARGO, but 2.5 h at ~1.5 kn inside the IEZ: the AIS-only loitering path, no satellite needed.
+  # Declared CARGO, but 2.5 h at ~3 kn inside the IEZ, zig-zagging like a trawler: the AIS-only path, no satellite needed.
+  # And a fishing vessel alongside a reefer (refrigerated carrier) at drifting speed for 2.5 h in the open EEZ.
   for m in 0 15 30 45 60 75 90 105 120 135 150; do
     when=$(date -u -r $((LOITER_START + m * 60)) +%Y-%m-%dT%H:%M:%SZ)
-    echo "636000777|{\"mmsi\":\"636000777\",\"timestamp\":\"$when\",\"lat\":5.10$((m / 15)),\"lon\":-0.70,\"speedKnots\":1.5,\"courseDeg\":200,\"shipType\":70,\"vesselName\":\"OCEAN TRADER\"}"
+    lon=$([ $(( m / 15 % 2 )) -eq 0 ] && echo -0.70 || echo -0.69)
+    echo "636000777|{\"mmsi\":\"636000777\",\"timestamp\":\"$when\",\"lat\":5.10$((m / 15)),\"lon\":$lon,\"speedKnots\":3,\"courseDeg\":90,\"shipType\":70,\"vesselName\":\"OCEAN TRADER\"}"
+    echo "627000003|{\"mmsi\":\"627000003\",\"timestamp\":\"$when\",\"lat\":4.600,\"lon\":-2.00,\"speedKnots\":0.4,\"shipType\":30,\"vesselName\":\"SEA PRIDE\"}"
+    echo "636000444|{\"mmsi\":\"636000444\",\"timestamp\":\"$when\",\"lat\":4.602,\"lon\":-2.00,\"speedKnots\":0.4,\"shipType\":70,\"vesselName\":\"POLAR STAR\"}"
   done
 } | produce zurigeo.ais-positions.v1
 {
@@ -118,11 +123,15 @@ done
 DARK=$(outcome "sar-dark-$RUN" | jq -r .alertId)
 UNLIC=$(outcome "sar-unlic-$RUN" | jq -r .alertId)
 LOITER_ID="ais-loiter:636000777:$((LOITER_START * 1000))"
-outcome "$LOITER_ID" | jq -r '"  \(.detectionId): declared type \(.shipType), \(.loiterMinutes) min at \(.speedKnots) kn -> \(.outcome)"'
+outcome "$LOITER_ID" | jq -r '"  \(.detectionId): declared type \(.shipType), \(.loiterMinutes) min at \(.speedKnots) kn, track \(.trackPattern) -> \(.outcome)"'
 LOITER=$(outcome "$LOITER_ID" | jq -r .alertId)
+MEET_ID="ais-encounter:627000003:636000444:$((LOITER_START * 1000))"
+outcome "$MEET_ID" | jq -r '"  \(.detectionId): \(.mmsi) (type \(.shipType)) alongside \(.partnerMmsi) (type \(.partnerShipType)) for \(.loiterMinutes) min -> \(.outcome)"'
+MEET=$(outcome "$MEET_ID" | jq -r .alertId)
 call GET "/api/alerts/$DARK" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 call GET "/api/alerts/$UNLIC" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 call GET "/api/alerts/$LOITER" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
+call GET "/api/alerts/$MEET" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 
 bold "Case workflow"
 CASE=$(call POST /api/cases "$ANALYST" "{\"alertId\":$DARK,\"notes\":\"Request Navy patrol check\"}" | jq -r .id)

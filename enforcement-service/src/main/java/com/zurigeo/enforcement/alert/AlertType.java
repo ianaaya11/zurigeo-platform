@@ -15,6 +15,8 @@ public enum AlertType {
     AIS_UNKNOWN_RESTRICTED(Domain.FISHING),
     /** Hours at fishing speed inside the IEZ or an MPA, whatever ship type the vessel declares. */
     LOITERING_RESTRICTED(Domain.FISHING),
+    /** Two vessels slow and alongside each other for hours at sea: possible transshipment. */
+    ENCOUNTER_AT_SEA(Domain.FISHING),
     CLOSED_SEASON_ACTIVITY(Domain.FISHING);
 
     private final Domain domain;

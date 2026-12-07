@@ -25,19 +25,25 @@ import com.zurigeo.events.VesselDetectionEvent;
 import com.zurigeo.events.VesselInfo;
 import com.zurigeo.vessel.VesselTrackingProperties;
 import com.zurigeo.vessel.correlation.CellInput;
+import com.zurigeo.vessel.correlation.Contact;
 import com.zurigeo.vessel.correlation.Correlated;
 import com.zurigeo.vessel.correlation.CorrelationProcessor;
+import com.zurigeo.vessel.correlation.EncounterProcessor;
+import com.zurigeo.vessel.correlation.EncounterState;
 import com.zurigeo.vessel.correlation.GeoCells;
 import com.zurigeo.vessel.correlation.LoiterState;
 import com.zurigeo.vessel.correlation.LoiteringProcessor;
 import com.zurigeo.vessel.correlation.PendingDetection;
+import com.zurigeo.vessel.correlation.ProximityProcessor;
 
 /**
  * <pre>
  * vessel-detections ─┬─ already AIS-matched by the source (GFW) ────────────────┐
  *                    └─ unmatched ─▶ key by cell ─┐                            │
- * ais-positions ─┬▶ key by cell (+ border cells) ─┴▶ repartition ▶ correlate ──┴▶ ⋈ licensed-vessels ─┐
- *                └▶ key by MMSI ▶ repartition ▶ loitering ▶ ⋈ licensed-vessels ───────────────────────────┴▶ detections
+ * ais-positions ─┬▶ key by cell (+ border cells) ─┴▶ repartition ┬▶ correlate ┴▶ ⋈ licensed-vessels ─┐
+ *                │                                                 └▶ proximity ▶ repartition by pair     │
+ *                │                                                      ▶ encounters ▶ ⋈ licensed-vessels ─┤
+ *                └▶ key by MMSI ▶ repartition ▶ loitering + track shape ▶ ⋈ licensed-vessels ───────────────┴▶ detections
  * </pre>
  * Built as a plain function of a StreamsBuilder so tests run it in TopologyTestDriver, no broker.
  */
@@ -65,6 +71,13 @@ public final class VesselTrackingTopology {
         builder.addStateStore(Stores.keyValueStoreBuilder(
                 Stores.persistentKeyValueStore(LoiteringProcessor.STORE),
                 Serdes.String(), JsonSerde.of(LoiterState.class)));
+        builder.addStateStore(Stores.windowStoreBuilder(
+                Stores.persistentWindowStore(ProximityProcessor.STORE, props.aisRetention(),
+                        props.encounter().maxSkew().multipliedBy(2), true),
+                Serdes.String(), JsonSerde.of(AisPosition.class)));
+        builder.addStateStore(Stores.keyValueStoreBuilder(
+                Stores.persistentKeyValueStore(EncounterProcessor.STORE),
+                Serdes.String(), JsonSerde.of(EncounterState.class)));
 
         GlobalKTable<String, LicensedVessel> register = builder.globalTable(Topics.LICENSED_VESSELS,
                 Consumed.with(Serdes.String(), JsonSerde.of(LicensedVessel.class)),
@@ -91,10 +104,11 @@ public final class VesselTrackingTopology {
                 .flatMap((k, a) -> cells.cellsWithin(a.lat(), a.lon(), props.borderMarginMeters()).stream()
                         .map(cell -> org.apache.kafka.streams.KeyValue.pair(cell, CellInput.of(a))).toList());
 
-        KStream<String, Correlated> correlated = detectionsByCell.merge(aisByCell)
+        KStream<String, CellInput> byCell = detectionsByCell.merge(aisByCell)
                 .repartition(Repartitioned.<String, CellInput>as("by-cell")
                         .withKeySerde(Serdes.String()).withValueSerde(cellInputSerde)
-                        .withNumberOfPartitions(props.partitions()))
+                        .withNumberOfPartitions(props.partitions()));
+        KStream<String, Correlated> correlated = byCell
                 .process(() -> new CorrelationProcessor(props), Named.as("correlate"),
                         CorrelationProcessor.AIS_STORE, CorrelationProcessor.PENDING_STORE,
                         CorrelationProcessor.WATERMARK_STORE);
@@ -112,7 +126,17 @@ public final class VesselTrackingTopology {
                 .process(() -> new LoiteringProcessor(props), Named.as("loitering"), LoiteringProcessor.STORE)
                 .leftJoin(register, (k, e) -> e.vessel().mmsi(), VesselTrackingTopology::withLicence);
 
-        KStream<String, DetectionEvent> out = imaged.merge(loitering).selectKey((k, e) -> e.detectionId());
+        // Encounters: proximity on the by-cell stream (no extra fan-out), then one task per vessel pair.
+        KStream<String, DetectionEvent> encounters = byCell
+                .process(() -> new ProximityProcessor(props), Named.as("proximity"), ProximityProcessor.STORE)
+                .repartition(Repartitioned.<String, Contact>as("by-pair")
+                        .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(Contact.class))
+                        .withNumberOfPartitions(props.partitions()))
+                .process(() -> new EncounterProcessor(props), Named.as("encounters"), EncounterProcessor.STORE)
+                .leftJoin(register, (k, e) -> e.vessel().mmsi(), VesselTrackingTopology::withLicence);
+
+        KStream<String, DetectionEvent> out = imaged.merge(loitering).merge(encounters)
+                .selectKey((k, e) -> e.detectionId());
 
         out.to(Topics.DETECTIONS, Produced.with(Serdes.String(), JsonSerde.of(DetectionEvent.class)));
         return out;
@@ -133,7 +157,7 @@ public final class VesselTrackingTopology {
         return Boolean.TRUE.equals(c.fishingVessel()) ? Boolean.FALSE : null;
     }
 
-    /** Same rule for a loitering track, using the ship type the vessel declares. */
+    /** Same rule for an AIS-only detection (loitering, encounter), using the ship type the primary vessel declares. */
     static DetectionEvent withLicence(DetectionEvent e, LicensedVessel reg) {
         VesselInfo v = e.vessel();
         // Plain ifs on purpose: a ternary mixing validOn()'s primitive boolean with null unboxes to an NPE.
@@ -145,8 +169,7 @@ public final class VesselTrackingTopology {
         }
         return new DetectionEvent(e.detectionId(), e.sweepId(), e.domain(), e.detectedAt(), e.imageryStart(),
                 e.imageryEnd(), e.lat(), e.lon(), e.areaKm2(), e.region(), e.district(), e.kind(), e.confidence(),
-                new VesselInfo(v.mmsi(), v.aisMatched(), v.lengthM(), licensed, v.source(), v.shipType(),
-                        v.speedKnots(), v.loiterMinutes()));
+                v.withLicensed(licensed));
     }
 
     static DetectionEvent toDetection(Correlated c, LicensedVessel reg) {

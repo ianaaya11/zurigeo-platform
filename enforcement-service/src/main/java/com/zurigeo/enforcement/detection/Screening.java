@@ -85,6 +85,14 @@ public class Screening {
         Optional<Zone> port = first(inForce, ZoneType.PORT_AREA);
         String vessel = describe(v);
 
+        if (v.isEncounter()) {
+            if (port.isPresent()) {
+                return Verdict.noAlert(Outcome.NOT_FLAGGED, port.get(),
+                        "Vessels alongside inside port/anchorage area " + port.get().getName());
+            }
+            return encounter(d, v, iez.or(() -> mpa), eez.orElse(inForce.getFirst()));
+        }
+
         if (v.isLoitering()) {
             if (port.isPresent()) {
                 return Verdict.noAlert(Outcome.NOT_FLAGGED, port.get(),
@@ -136,20 +144,58 @@ public class Screening {
 
     /**
      * Any vessel spending hours at fishing speed in the IEZ or an MPA. HIGH when we know it is a
-     * fishing vessel (declared, or on the register); MEDIUM when it declares something else: the
-     * declared type is self-reported, so the mismatch is itself worth a look. Keyed per vessel, so a
-     * repeat loiterer escalates instead of opening a new alert each time.
+     * fishing vessel (declared, or on the register) or its track zig-zags or circles like one; MEDIUM
+     * when it declares something else and doesn't manoeuvre: the declared type is self-reported, so
+     * the mismatch is itself worth a look. Keyed per vessel, so a repeat loiterer escalates instead of
+     * opening a new alert each time.
      */
     private Verdict loitering(DetectionEvent d, VesselInfo v, Zone zone, String vessel) {
         boolean knownFishing = v.declaresFishing() || v.licensed() != null;
-        Severity severity = knownFishing ? Severity.HIGH : Severity.MEDIUM;
+        Severity severity = knownFishing || v.movesLikeFishing() ? Severity.HIGH : Severity.MEDIUM;
         String speed = v.speedKnots() == null ? "" : String.format(Locale.ROOT, ", average %.1f kn", v.speedKnots());
-        String message = "%s (declared %s%s) spent %s at fishing speed%s inside %s (%s), %s"
+        String message = "%s (declared %s%s) spent %s at fishing speed%s%s inside %s (%s), %s"
                 .formatted(vessel, declaredType(v.shipType()), licence(v), hours(v.loiterMinutes()), speed,
-                        zone.getName(), zone.getCode(), window(d));
+                        track(v.trackPattern()), zone.getName(), zone.getCode(), window(d));
         String key = "%s:%s:MMSI:%s".formatted(Domain.FISHING, AlertType.LOITERING_RESTRICTED,
                 v.mmsi() == null ? "unknown" : v.mmsi());
         return new Verdict(Outcome.FLAGGED, AlertType.LOITERING_RESTRICTED, severity, key, zone, message);
+    }
+
+    /**
+     * Two vessels alongside each other at sea for hours: catch, fuel or crew may be changing hands.
+     * HIGH when a fishing vessel is involved (anywhere in the EEZ); MEDIUM for two non-fishing
+     * vessels in the IEZ or an MPA; not flagged for two non-fishing vessels in the open EEZ, where
+     * ship-to-ship transfers (bunkering) are routine. Keyed per vessel pair.
+     */
+    private Verdict encounter(DetectionEvent d, VesselInfo v, Optional<Zone> restricted, Zone eezOrFirst) {
+        boolean fishingInvolved = v.declaresFishing() || v.partnerDeclaresFishing() || v.licensed() != null;
+        Zone zone = restricted.orElse(eezOrFirst);
+        String what = "MMSI %s (declared %s%s) and MMSI %s (declared %s) stayed alongside each other for %s at "
+                + "drifting speed inside %s (%s), %s";
+        String message = what.formatted(v.mmsi(), declaredType(v.shipType()), licence(v), v.partnerMmsi(),
+                declaredType(v.partnerShipType()), hours(v.loiterMinutes()), zone.getName(), zone.getCode(), window(d));
+        if (!fishingInvolved && restricted.isEmpty()) {
+            return Verdict.noAlert(Outcome.NOT_FLAGGED, zone, message + ": no fishing vessel involved");
+        }
+        Severity severity = fishingInvolved ? Severity.HIGH : Severity.MEDIUM;
+        String a = v.mmsi().compareTo(v.partnerMmsi()) < 0 ? v.mmsi() : v.partnerMmsi();
+        String b = a.equals(v.mmsi()) ? v.partnerMmsi() : v.mmsi();
+        String key = "%s:%s:PAIR:%s|%s".formatted(Domain.FISHING, AlertType.ENCOUNTER_AT_SEA, a, b);
+        return new Verdict(Outcome.FLAGGED, AlertType.ENCOUNTER_AT_SEA, severity, key, zone,
+                message + ": possible at-sea transshipment");
+    }
+
+    private static String track(String pattern) {
+        if (VesselInfo.PATTERN_MANOEUVRING.equals(pattern)) {
+            return ", zig-zagging or circling like a fishing vessel";
+        }
+        if (VesselInfo.PATTERN_STATIONARY.equals(pattern)) {
+            return ", holding position";
+        }
+        if (VesselInfo.PATTERN_STRAIGHT.equals(pattern)) {
+            return ", in a straight line";
+        }
+        return "";
     }
 
     private static String declaredType(Integer code) {

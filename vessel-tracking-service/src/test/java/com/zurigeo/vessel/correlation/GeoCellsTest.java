@@ -35,4 +35,12 @@ class GeoCellsTest {
         // 0.1° of latitude is ~11.1 km anywhere.
         assertThat(GeoCells.distanceMeters(5.0, -0.8, 5.1, -0.8)).isCloseTo(11_119, within(10.0));
     }
+
+    @org.junit.jupiter.api.Test
+    void bearingsAndHeadingChanges() {
+        assertThat(GeoCells.bearingDegrees(5.0, -1.0, 5.1, -1.0)).isCloseTo(0.0, org.assertj.core.data.Offset.offset(0.1));
+        assertThat(GeoCells.bearingDegrees(5.0, -1.0, 5.0, -0.9)).isCloseTo(90.0, org.assertj.core.data.Offset.offset(0.1));
+        assertThat(GeoCells.headingChange(350, 10)).isEqualTo(20);
+        assertThat(GeoCells.headingChange(90, 270)).isEqualTo(180);
+    }
 }

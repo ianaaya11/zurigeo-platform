@@ -90,6 +90,15 @@ public class Detection {
     @Column(name = "loiter_minutes")
     private Integer loiterMinutes;
 
+    @Column(name = "track_pattern")
+    private String trackPattern;
+
+    @Column(name = "partner_mmsi")
+    private String partnerMmsi;
+
+    @Column(name = "partner_ship_type")
+    private Integer partnerShipType;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Outcome outcome;
@@ -130,6 +139,9 @@ public class Detection {
             this.shipType = v.shipType();
             this.speedKnots = v.speedKnots();
             this.loiterMinutes = v.loiterMinutes();
+            this.trackPattern = v.trackPattern();
+            this.partnerMmsi = v.partnerMmsi();
+            this.partnerShipType = v.partnerShipType();
         }
         this.outcome = verdict.outcome();
         this.zone = verdict.zone();
@@ -158,6 +170,9 @@ public class Detection {
     public Integer getShipType() { return shipType; }
     public Double getSpeedKnots() { return speedKnots; }
     public Integer getLoiterMinutes() { return loiterMinutes; }
+    public String getTrackPattern() { return trackPattern; }
+    public String getPartnerMmsi() { return partnerMmsi; }
+    public Integer getPartnerShipType() { return partnerShipType; }
     public Outcome getOutcome() { return outcome; }
     public Zone getZone() { return zone; }
     public Alert getAlert() { return alert; }

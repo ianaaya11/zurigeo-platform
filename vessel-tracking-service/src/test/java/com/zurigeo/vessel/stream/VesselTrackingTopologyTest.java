@@ -213,6 +213,120 @@ class VesselTrackingTopologyTest {
         assertThat(e.vessel().speedKnots()).isEqualTo(1.5);
         assertThat(e.vessel().licensed()).isNull();                 // cargo: licence question doesn't apply
         assertThat(e.lat()).isBetween(5.10, 5.12);
+        assertThat(e.vessel().trackPattern()).isEqualTo("STRAIGHT");     // ~1.3 km due north in 2 h
+    }
+
+    // ---- track shape ------------------------------------------------------------------------------
+
+    /** Reports every 15 min for 2 h, positions from {@code lonAt}/{@code latAt} (minute -> degrees). */
+    void shapedTrack(String mmsi, java.util.function.IntToDoubleFunction latAt,
+                     java.util.function.IntToDoubleFunction lonAt) {
+        for (int m = 0; m <= 120; m += 15) {
+            ais.pipeInput(mmsi, new AisPosition(mmsi, T.plus(Duration.ofMinutes(m)), latAt.applyAsDouble(m),
+                    lonAt.applyAsDouble(m), 3.5, null, CARGO, "VESSEL " + mmsi));
+        }
+    }
+
+    @Test
+    void aCargoShipZigZaggingLikeATrawlerIsManoeuvring() {
+        // Back and forth across ~1.1 km legs while slowly working north: how a trawl shows on AIS.
+        shapedTrack("636000101", m -> 5.10 + m * 0.00005, m -> (m / 15) % 2 == 0 ? -0.70 : -0.69);
+        assertThat(loiteringOut().getFirst().vessel().trackPattern()).isEqualTo("MANOEUVRING");
+    }
+
+    @Test
+    void slowStraightLineTransitIsStraight() {
+        shapedTrack("636000102", m -> 5.10 + m * 0.0008, m -> -0.70);     // ~1.3 km per 15 min, due north
+        assertThat(loiteringOut().getFirst().vessel().trackPattern()).isEqualTo("STRAIGHT");
+    }
+
+    @Test
+    void gpsJitterOnAStationaryVesselIsNotReadAsTurns() {
+        // +-50 m jitter every report: every heading flips, but no leg reaches 200 m.
+        shapedTrack("636000103", m -> 5.10 + ((m / 15) % 2) * 0.0004, m -> -0.70 + ((m / 15) % 3) * 0.0003);
+        assertThat(loiteringOut().getFirst().vessel().trackPattern()).isEqualTo("STATIONARY");
+    }
+
+    // ---- encounters (two vessels meeting at sea) ----------------------------------------------------
+
+    /** Two vessels reporting every 15 min for {@code minutes}, B {@code offsetDeg} north of A. */
+    void alongside(String a, Integer typeA, String b, Integer typeB, double lat, double offsetDeg, int minutes,
+                   double knots) {
+        for (int m = 0; m <= minutes; m += 15) {
+            Instant t = T.plus(Duration.ofMinutes(m));
+            ais.pipeInput(a, new AisPosition(a, t, lat, -1.50, knots, null, typeA, "VESSEL " + a));
+            ais.pipeInput(b, new AisPosition(b, t, lat + offsetDeg, -1.50, knots, null, typeB, "VESSEL " + b));
+        }
+    }
+
+    java.util.List<DetectionEvent> encountersOut() {
+        return out.readValuesToList().stream().filter(e -> "AIS_ENCOUNTER".equals(e.kind())).toList();
+    }
+
+    @Test
+    void aTrawlerAndACarrierAlongsideForTwoHoursEmitOneEncounter() {
+        alongside("636000500", CARGO, "627000500", AisPosition.SHIP_TYPE_FISHING, 4.35, 0.002, 150, 0.5);
+        var events = encountersOut();
+        assertThat(events).hasSize(1);
+        DetectionEvent e = events.getFirst();
+        assertThat(e.vessel().mmsi()).isEqualTo("627000500");          // the fishing vessel is the primary
+        assertThat(e.vessel().shipType()).isEqualTo(AisPosition.SHIP_TYPE_FISHING);
+        assertThat(e.vessel().partnerMmsi()).isEqualTo("636000500");
+        assertThat(e.vessel().partnerShipType()).isEqualTo(CARGO);
+        assertThat(e.vessel().loiterMinutes()).isEqualTo(120);
+        assertThat(e.vessel().licensed()).isFalse();                   // fishing, not on the register
+        assertThat(e.detectionId()).isEqualTo("ais-encounter:627000500:636000500:" + T.toEpochMilli());
+        assertThat(e.lat()).isBetween(4.35, 4.352);
+    }
+
+    @Test
+    void vesselsTooFarApartUnderWayOrNotLongEnoughAreNoEncounter() {
+        alongside("1", 30, "2", CARGO, 4.0, 0.01, 180, 0.5);             // ~1.1 km apart
+        alongside("3", 30, "4", CARGO, 4.2, 0.002, 180, 6.0);            // close, but steaming in company
+        alongside("5", 30, "6", CARGO, 4.4, 0.002, 90, 0.5);             // only 1.5 h
+        assertThat(encountersOut()).isEmpty();
+    }
+
+    /** One vessel's whole track, then the other's: vessels are keyed differently, so feeds drift apart. */
+    void oneAfterTheOther(String first, Integer firstType, double firstLat, String second, Integer secondType,
+                          double secondLat) {
+        for (String mmsi : java.util.List.of(first, second)) {
+            for (int m = 0; m <= 150; m += 15) {
+                ais.pipeInput(mmsi, new AisPosition(mmsi, T.plus(Duration.ofMinutes(m)),
+                        mmsi.equals(first) ? firstLat : secondLat, -1.50, 0.5, null,
+                        mmsi.equals(first) ? firstType : secondType, "x"));
+            }
+        }
+    }
+
+    @Test
+    void aMeetingIsFoundEvenWhenOneVesselsReportsAllArriveBeforeTheOthers() {
+        oneAfterTheOther("627000700", 30, 4.70, "636000700", CARGO, 4.702);
+        oneAfterTheOther("636000800", CARGO, 4.80, "627000800", 30, 4.802);  // carrier first this time
+        oneAfterTheOther("627000900", 30, 5.0995, "636000900", CARGO, 5.1005); // and across a cell border
+        assertThat(encountersOut()).extracting(e -> e.vessel().mmsi())
+                .containsExactlyInAnyOrder("627000700", "627000800", "627000900");
+    }
+
+    @Test
+    void aMeetingAcrossACellBorderIsReportedOnce() {
+        alongside("7", 30, "8", CARGO, 5.0995, 0.001, 150, 0.5);         // 5.0995 and 5.1005: two 0.1° cells
+        assertThat(encountersOut()).hasSize(1);
+    }
+
+    @Test
+    void aMeetingThatBreaksOffAndResumesLaterIsASecondEncounter() {
+        alongside("9", 30, "10", CARGO, 4.6, 0.002, 150, 0.5);
+        for (int m = 160; m <= 400; m += 15) {                            // carrier leaves; back after 4 h
+            ais.pipeInput("10", new AisPosition("10", T.plus(Duration.ofMinutes(m)), 4.9, -1.2, 9.0, null, CARGO, "x"));
+        }
+        Instant later = T.plus(Duration.ofHours(7));
+        for (int m = 0; m <= 150; m += 15) {
+            Instant t = later.plus(Duration.ofMinutes(m));
+            ais.pipeInput("9", new AisPosition("9", t, 4.6, -1.50, 0.5, null, 30, "x"));
+            ais.pipeInput("10", new AisPosition("10", t, 4.602, -1.50, 0.5, null, CARGO, "x"));
+        }
+        assertThat(encountersOut()).extracting(DetectionEvent::detectionId).doesNotHaveDuplicates().hasSize(2);
     }
 
     @Test

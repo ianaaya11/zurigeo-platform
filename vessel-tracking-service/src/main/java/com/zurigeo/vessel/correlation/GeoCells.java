@@ -65,6 +65,22 @@ public final class GeoCells {
         return String.format(Locale.ROOT, "%d:%d", row, col);
     }
 
+    /** Initial great-circle bearing from point 1 to point 2, degrees clockwise from north in [0, 360). */
+    public static double bearingDegrees(double lat1, double lon1, double lat2, double lon2) {
+        double p1 = Math.toRadians(lat1);
+        double p2 = Math.toRadians(lat2);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double y = Math.sin(dLon) * Math.cos(p2);
+        double x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLon);
+        return (Math.toDegrees(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    /** Smallest angle between two headings, in [0, 180]. */
+    public static double headingChange(double from, double to) {
+        double d = Math.abs(to - from) % 360;
+        return d > 180 ? 360 - d : d;
+    }
+
     /** Great-circle distance in metres. */
     public static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
         double dLat = Math.toRadians(lat2 - lat1);
