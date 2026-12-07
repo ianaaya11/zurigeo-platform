@@ -2,6 +2,7 @@
 #   ./gradlew build -x test && docker compose build      # images are shared with Docker Desktop
 #   kubectl apply -k k8s/overlays/local
 #   kubectl -n zurigeo port-forward svc/enforcement-service 8080:8080
+#   kubectl -n zurigeo port-forward svc/console 3000:8080            # http://localhost:3000
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: zurigeo
@@ -12,6 +13,7 @@ images:
   - { name: zurigeo/enforcement-service, newTag: local }
   - { name: zurigeo/notification-service, newTag: local }
   - { name: zurigeo/vessel-tracking-service, newTag: local }
+  - { name: zurigeo/console, newTag: local }
 secretGenerator:
   # DEV ONLY. Real environments get these from a secret manager (see overlays/aws).
   - name: enforcement-secrets

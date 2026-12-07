@@ -1,5 +1,7 @@
-# Public HTTPS entry point (AWS Load Balancer Controller). Only the API is routed; the ALB health-checks
-# the readiness endpoint, so a pod that can't reach its database stops receiving traffic.
+# Public HTTPS entry point (AWS Load Balancer Controller): /api to the API, everything else to the
+# console. The ALB health-checks the API's readiness endpoint, so a pod that can't reach its database
+# stops receiving traffic (the console Service overrides the path with /healthz). The ALB's 60 s idle
+# timeout is above the live feed's 20 s heartbeat, so /api/alerts/stream stays open.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -22,4 +24,10 @@ spec:
             backend:
               service:
                 name: enforcement-service
+                port: { name: http }
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: console
                 port: { name: http }

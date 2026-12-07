@@ -21,6 +21,9 @@ images:
   - name: zurigeo/vessel-tracking-service
     newName: <ACCOUNT_ID>.dkr.ecr.af-south-1.amazonaws.com/zurigeo/vessel-tracking-service
     newTag: 0.1.0
+  - name: zurigeo/console
+    newName: <ACCOUNT_ID>.dkr.ecr.af-south-1.amazonaws.com/zurigeo/console
+    newTag: 0.1.0
 configMapGenerator:
   - name: zurigeo-config
     behavior: merge
@@ -87,9 +90,10 @@ patches:
       # The HPA owns the replica count; a fixed value here would reset it on every apply.
       - op: remove
         path: /spec/replicas
-  - target: { kind: NetworkPolicy, name: allow-enforcement-http }
+  - target: { kind: NetworkPolicy, name: "allow-(enforcement|console)-http" }
     patch: |-
-      # The ALB (target-type ip) connects from inside the VPC: admit only the VPC CIDR.
+      # The ALB (target-type ip) connects from inside the VPC: admit only the VPC CIDR. With the VPC CNI,
+      # pods get VPC addresses, so the console's nginx still reaches the API.
       - op: add
         path: /spec/ingress/0/from
         value:

@@ -51,6 +51,8 @@ flowchart LR
     ENF -- after commit --> A & C
     A & C --> NOT
     NOT --> Slack["log / Slack / Teams"]
+    A & C -- live feed (SSE) --> UI["console<br/>React"]
+    UI -- REST --> ENF
 ```
 
 | Module | What it does |
@@ -58,6 +60,7 @@ flowchart LR
 | [`event-contracts`](event-contracts) | Versioned Kafka event records shared by every service (`DetectionEvent`, `AlertEvent`, `CaseEvent`, topic names). Plain Java, no framework. |
 | [`enforcement-service`](enforcement-service) | Zones (PostGIS), screening rules, alert deduplication and escalation, case workflow, audit, JWT security, REST API. |
 | [`notification-service`](notification-service) | Routes HIGH alerts to the duty team and case assignments to the officer. Pluggable channels (log, Slack/Teams webhook). |
+| [`ui`](ui) | Enforcement console (React + TypeScript): alert queue, map of alerts, detections and zones, evidence and audit trail, case board. Live updates over server-sent events. |
 | [`vessel-tracking-service`](vessel-tracking-service) | Kafka Streams: space-time join of satellite detections with AIS, then a licence lookup against the licensed-vessel register; canoes alongside trawlers per image; coastal radar tracks told apart from AIS vessels; from AIS and radar tracks, loitering with track shape and at-sea encounters. Emits FISHING detections to enforcement. |
 
 Satellite processing stays in Python, where the Earth Engine and GFW tooling lives. Java owns the
@@ -69,9 +72,11 @@ Requires Docker, JDK 21 (or let Gradle download one) and `jq` for the demo.
 
 ```bash
 ./gradlew build -x test            # build the service jars
-docker compose up --build -d       # PostGIS, Kafka (KRaft), the three services
+docker compose up --build -d       # PostGIS, Kafka (KRaft), the three services, the console
 ./scripts/demo.sh                  # end-to-end walkthrough (about 30 s)
 ```
+
+Then open the console at http://localhost:3000 and sign in as one of the demo users.
 
 The demo creates zones, submits mining detections over REST, publishes radar detections, AIS reports
 and a licence register over Kafka, escalates a hotspot, runs a case from REPORTED to CLOSED (including
@@ -99,6 +104,37 @@ a rejected officer action), and prints the audit trail and the notifications tha
 ```
 
 API docs: http://localhost:8080/swagger-ui.html.
+
+## Enforcement console
+
+![Operations view: alert queue, map, alert detail with evidence and audit trail](docs/console-operations.png)
+
+A React + TypeScript app in [`ui/`](ui), built for an operations room rather than a public map:
+
+- **Operations view.** A dense alert queue (status and severity filters, keyboard navigation) next to
+  a dark map. Alerts are coloured by severity. The detections behind them are rings coloured by
+  sensor: satellite, AIS or coastal radar. Screened-out detections are faded, so an analyst can see
+  what the rules let through. Licence and maritime zones are drawn underneath.
+- **Alert detail.** The evidence (vessel identity, size, speed, track shape, encounter partner, canoes
+  alongside, matched zone), the decision buttons the user's role allows, and the audit trail, with
+  system and human entries told apart.
+- **Case board.** One column per status, REPORTED to CLOSED or DISMISSED. Each card opens its
+  history and the next steps the user may take: officers only on their own cases, assignment for
+  admins only. The server enforces every rule; the UI only hides buttons that would be refused.
+- **Live.** `GET /api/alerts/stream` pushes new alerts and case changes as server-sent events. Each
+  event refreshes the matching queries, and new alerts are highlighted in the queue. The stream
+  reconnects by itself, and the status bar shows its state.
+
+![Case board with case detail and history](docs/console-cases.png)
+
+nginx serves the build and proxies `/api`, so the browser sees one origin: no CORS, plus a strict
+Content-Security-Policy that allows only the basemap host. Sign-in uses the development token
+endpoint, which exists only in the local profile; a real deployment puts an identity provider in front.
+
+```bash
+cd ui && npm install && npm run dev     # http://localhost:5173, proxies /api to localhost:8080
+npm test                                # role rules, evidence classification, map features, queue
+```
 
 **Kubernetes:** [`k8s/`](k8s) has kustomize manifests: a hardened base (non-root, read-only filesystem,
 probes, disruption budgets, default-deny network policy, a StatefulSet for the Kafka Streams state), a
@@ -252,6 +288,11 @@ radar station: inshore, where canoes and most saiko happen, that makes it **live
 - **Security.** Stateless JWT resource server with three roles (officer, analyst, admin). Coarse
   rules live in `SecurityConfig`; ownership rules (an officer may only update cases assigned to
   them) live in the service layer, where the data is. Errors are RFC 9457 `problem+json`.
+- **The live feed is a broadcast, not a work queue.** Each enforcement-service replica reads the alert
+  and case topics with its own consumer group, starting from the latest offset, and relays the events
+  to the browsers connected to it. Any replica can serve any browser, with no sticky sessions or
+  shared state. A heartbeat every 20 s keeps proxies from closing idle streams, and connections are
+  recycled every 30 minutes.
 - **Contracts by topic, not by Java type.** Producers are Python, so no Java type headers; each
   topic carries one versioned record type, and a breaking change ships as a new topic (`.v2`).
 
@@ -282,7 +323,8 @@ Stated plainly rather than hidden:
 ## Testing
 
 ```bash
-./gradlew build      # 142 tests; integration tests need Docker
+./gradlew build      # 146 tests; integration tests need Docker
+cd ui && npm test    # 20 UI tests (Vitest, Testing Library)
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
@@ -296,14 +338,16 @@ Stated plainly rather than hidden:
   alert and publishes the event after commit; redelivery is idempotent; malformed and invalid records
   reach the DLT; mining detections are judged against a real spatial licence; repeat hits escalate;
   the full case workflow including 401, 403 and 409 paths; the audit trigger rejects raw-SQL tampering;
-  events survive a Kafka outage via the outbox; a rejected request writes no outbox row.
+  events survive a Kafka outage via the outbox; a rejected request writes no outbox row; an open
+  live-feed connection receives a newly raised alert.
 
 ## Tech stack
 
 Java 21 · Spring Boot 4.2 (Web MVC, Data JPA, Security / OAuth2 resource server, Kafka, Actuator) ·
 Kafka Streams (Processor API, state stores, exactly-once) ·
 Hibernate Spatial + JTS · PostgreSQL 17 + PostGIS 3.5 · Flyway · Apache Kafka 4 (KRaft) ·
-Jackson 3 · JUnit 5 + Testcontainers 2 · Gradle (Kotlin DSL) · Docker · Kubernetes (kustomize) ·
+Jackson 3 · JUnit 5 + Testcontainers 2 · Gradle (Kotlin DSL) · React 19 + TypeScript, Vite, MapLibre GL,
+TanStack Query, Vitest · nginx · Docker · Kubernetes (kustomize) ·
 AWS (EKS, MSK, RDS, Secrets Manager, ALB).
 
 ## Data notes

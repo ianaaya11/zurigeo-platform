@@ -12,6 +12,7 @@ resources:
   - enforcement.yaml
   - notification.yaml
   - vessel-tracking.yaml
+  - console.yaml
   - network-policy.yaml
 configMapGenerator:
   # Overlays merge in their endpoints. The hash suffix rolls the pods when config changes.

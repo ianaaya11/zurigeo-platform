@@ -8,7 +8,8 @@ spec:
   podSelector: {}
   policyTypes: [Ingress]
 ---
-# The API is the only thing reachable from outside the namespace (via the ingress / load balancer).
+# The API and the console are the only things reachable from outside the namespace (via the ingress /
+# load balancer). The console's nginx reaches the API through this same rule.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -16,6 +17,18 @@ metadata:
 spec:
   podSelector:
     matchLabels: { app.kubernetes.io/name: enforcement-service }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { port: 8080, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-console-http
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: console }
   policyTypes: [Ingress]
   ingress:
     - ports:
