@@ -36,13 +36,12 @@ replicas beyond the partition count would sit idle. Scale partitions and replica
 ./gradlew build -x test && docker compose build      # Docker Desktop's cluster shares these images
 kubectl apply -k k8s/overlays/local
 kubectl -n zurigeo get pods -w                        # wait for all pods to be Running
-kubectl -n zurigeo port-forward svc/enforcement-service 8080:8080
-./scripts/demo.sh                                     # REST works through the port-forward
+kubectl -n zurigeo port-forward svc/enforcement-service 8080:8080 &
+KAFKA_EXEC="kubectl -n zurigeo exec -i kafka-0 --" \
+NOTIFY_LOGS="kubectl -n zurigeo logs deploy/notification-service" ./scripts/demo.sh
 kubectl delete -k k8s/overlays/local                  # tear down (deletes the namespace and volumes)
 ```
 
-The demo publishes to Kafka with `docker compose exec kafka …`, so for the vessel part keep the compose
-stack's Kafka running, or publish with `kubectl -n zurigeo exec kafka-0 -- /opt/kafka/bin/kafka-console-producer.sh …`.
 The local overlay relaxes Pod Security to `baseline`, because the PostGIS image starts as root.
 
 ## AWS (EKS)
@@ -87,3 +86,8 @@ a GitOps pipeline (Argo CD or Flux) instead of `kubectl apply`.
 
 Both overlays were validated with a server-side dry run against a live cluster (Kubernetes 1.24), apart
 from the External Secrets custom resources, which need the operator's CRDs installed.
+
+The local overlay was deployed to Docker Desktop (Kubernetes 1.24): all pods came up Ready without
+restarts and the full demo passed. Deleting `vessel-tracking-service-0` brought it back on the same
+volume with its RocksDB state intact, and it went on correlating new detections. Inside the pod the root
+filesystem is read-only and the process runs as uid 10001.

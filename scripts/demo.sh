@@ -5,11 +5,18 @@
 #
 #   ./gradlew build -x test && docker compose up --build -d && ./scripts/demo.sh
 #
-# Needs: curl, jq, docker compose. Zone boundaries are SIMPLIFIED BOXES for illustration,
+# Kubernetes (k8s/overlays/local) instead of compose:
+#   kubectl -n zurigeo port-forward svc/enforcement-service 8080:8080 &
+#   KAFKA_EXEC="kubectl -n zurigeo exec -i kafka-0 --" \
+#   NOTIFY_LOGS="kubectl -n zurigeo logs deploy/notification-service" ./scripts/demo.sh
+#
+# Needs: curl, jq, docker compose (or kubectl). Zone boundaries are SIMPLIFIED BOXES for illustration,
 # not the legal EEZ / IEZ / concession boundaries.
 set -euo pipefail
 
 API=${API:-http://localhost:8080}
+KAFKA_EXEC=${KAFKA_EXEC:-docker compose exec -T kafka}           # how to run a command in the Kafka container
+NOTIFY_LOGS=${NOTIFY_LOGS:-docker compose logs notification-service}
 RUN=$(date +%s)                     # unique detection ids per run, so the demo can be re-run
 DAY=$(date -u +%Y-%m-%d)
 
@@ -67,7 +74,7 @@ T=$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ)          # image taken an hour ago
 LOITER_START=$(( $(date +%s) / 60 * 60 - 4 * 3600 ))  # loitering track began 4 h ago (whole minute)
 LATER=$(date -u -v-45M +%Y-%m-%dT%H:%M:%SZ)     # AIS feed has moved past the match window
 produce() {                                     # produce TOPIC < "key|json" lines
-  docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
+  $KAFKA_EXEC /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
     --topic "$1" --property parse.key=true --property key.separator='|' > /dev/null
 }
 radar() {                                       # radar ID LAT LON LENGTH
@@ -138,6 +145,6 @@ call GET "/api/cases/$CASE/history" "$ANALYST" \
 
 bold "Notifications sent (notification-service log channel)"
 sleep 2
-docker compose logs notification-service 2>/dev/null | grep 'notifications' | tail -8 | sed 's/^.*notifications *: /  /'
+$NOTIFY_LOGS 2>/dev/null | grep 'notifications' | tail -8 | sed 's/^.*notifications *: /  /'
 
 bold "Done. API docs: $API/swagger-ui.html"
