@@ -1,0 +1,3 @@
+# Only the built jars are needed in the build context.
+*
+!*/build/libs/*.jar

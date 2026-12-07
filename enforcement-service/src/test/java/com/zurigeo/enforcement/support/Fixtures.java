@@ -1,0 +1,55 @@
+package com.zurigeo.enforcement.support;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+
+import com.zurigeo.enforcement.common.Geo;
+import com.zurigeo.enforcement.zone.Zone;
+import com.zurigeo.enforcement.zone.ZoneStatus;
+import com.zurigeo.enforcement.zone.ZoneType;
+import com.zurigeo.events.DetectionEvent;
+import com.zurigeo.events.Domains;
+import com.zurigeo.events.VesselInfo;
+
+/** Test data builders. Geometry is irrelevant to unit tests (screening receives covering zones). */
+public final class Fixtures {
+
+    public static final LocalDate DAY = LocalDate.of(2026, 11, 20);
+
+    private Fixtures() {}
+
+    /** GeoJSON Polygon for an axis-aligned box. */
+    public static Map<String, Object> box(double lon1, double lat1, double lon2, double lat2) {
+        return Map.of("type", "Polygon", "coordinates", List.of(List.of(
+                List.of(lon1, lat1), List.of(lon2, lat1), List.of(lon2, lat2), List.of(lon1, lat2), List.of(lon1, lat1))));
+    }
+
+    public static Zone zone(String code, ZoneType type, ZoneStatus status, LocalDate from, LocalDate to) {
+        return new Zone(code, code + " name", type, type == ZoneType.MINING_LICENCE ? "Holder Ltd" : null, null,
+                status, from, to, Geo.multiPolygonFromGeoJson(box(0, 0, 1, 1)));
+    }
+
+    public static Zone active(String code, ZoneType type) {
+        return zone(code, type, ZoneStatus.ACTIVE, DAY.minusYears(5), null);
+    }
+
+    public static DetectionEvent mining(String id, double lat, double lon, double areaKm2, double confidence) {
+        return new DetectionEvent(id, "sweep-1", Domains.MINING, Instant.parse("2026-11-21T10:00:00Z"),
+                DAY.minusDays(14), DAY, lat, lon, areaKm2, "Western", "Tarkwa-Nsuaem", "BARE_SOIL", confidence, null);
+    }
+
+    public static DetectionEvent vessel(String id, double lat, double lon, VesselInfo v) {
+        return new DetectionEvent(id, "gfw-1", Domains.FISHING, Instant.parse("2026-11-21T10:00:00Z"),
+                DAY, DAY, lat, lon, 0, null, null, "SAR_VESSEL", 0.9, v);
+    }
+
+    public static VesselInfo dark(double lengthM) {
+        return new VesselInfo(null, false, lengthM, null, "GFW_SAR");
+    }
+
+    public static VesselInfo ais(String mmsi, Boolean licensed) {
+        return new VesselInfo(mmsi, true, 45.0, licensed, "AIS");
+    }
+}

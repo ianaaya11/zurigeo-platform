@@ -1,0 +1,71 @@
+spring:
+  application:
+    name: enforcement-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/zurigeo}
+    username: ${DB_USER:zurigeo}
+    password: ${DB_PASSWORD:zurigeo}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate            # Flyway owns the schema
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: enforcement-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # ErrorHandlingDeserializer turns unparseable records into a DeserializationException the
+      # error handler can dead-letter, instead of an endless poll-fail loop.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        spring.json.value.default.type: com.zurigeo.events.DetectionEvent
+        spring.json.use.type.headers: false       # producers are Python; contracts are by topic, not Java type
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        spring.json.add.type.headers: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true                # /actuator/health/liveness and /readiness for Kubernetes
+
+zurigeo:
+  security:
+    jwt:
+      secret: ${JWT_SECRET:}         # required; startup fails if missing or shorter than 32 bytes
+      dev-tokens-enabled: ${DEV_TOKENS_ENABLED:false}
+  screening:
+    min-confidence: 0.5
+    mining-high-area-km2: 0.05
+    mining-cell-degrees: 0.01
+    fishing-cell-degrees: 0.05
+    escalate-after: 3
+  kafka:
+    partitions: 3
+    replicas: 1
+
+---
+# Local development: `--spring.profiles.active=local`. Never use this profile outside a laptop.
+spring:
+  config:
+    activate:
+      on-profile: local
+zurigeo:
+  security:
+    jwt:
+      secret: local-dev-secret-change-me-0123456789abcdef
+      dev-tokens-enabled: true

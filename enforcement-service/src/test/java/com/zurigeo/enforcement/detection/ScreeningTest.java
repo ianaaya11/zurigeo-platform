@@ -1,0 +1,205 @@
+package com.zurigeo.enforcement.detection;
+
+import static com.zurigeo.enforcement.support.Fixtures.DAY;
+import static com.zurigeo.enforcement.support.Fixtures.active;
+import static com.zurigeo.enforcement.support.Fixtures.ais;
+import static com.zurigeo.enforcement.support.Fixtures.dark;
+import static com.zurigeo.enforcement.support.Fixtures.mining;
+import static com.zurigeo.enforcement.support.Fixtures.vessel;
+import static com.zurigeo.enforcement.support.Fixtures.zone;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import com.zurigeo.enforcement.alert.AlertType;
+import com.zurigeo.enforcement.alert.Severity;
+import com.zurigeo.enforcement.zone.Zone;
+import com.zurigeo.enforcement.zone.ZoneStatus;
+import com.zurigeo.enforcement.zone.ZoneType;
+
+class ScreeningTest {
+
+    private final Screening screening = new Screening(ScreeningProperties.defaults());
+
+    @Nested
+    class Mining {
+
+        @Test
+        void lowConfidenceIsRecordedButNotAlerted() {
+            Verdict v = screening.screen(mining("d1", 5.3, -2.0, 1.0, 0.2), List.of());
+            assertThat(v.outcome()).isEqualTo(Outcome.LOW_CONFIDENCE);
+            assertThat(v.raisesAlert()).isFalse();
+        }
+
+        @Test
+        void insideLicenceInForceDuringWindowIsLicensed() {
+            Zone licence = active("PL-1", ZoneType.MINING_LICENCE);
+            Verdict v = screening.screen(mining("d1", 5.3, -2.0, 1.0, 0.9), List.of(licence));
+            assertThat(v.outcome()).isEqualTo(Outcome.LICENSED);
+            assertThat(v.zone()).isSameAs(licence);
+        }
+
+        @Test
+        void licenceThatExpiredAfterTheImageryStillCovers() {
+            // Expired today, but live during the imagery window: not a violation.
+            Zone licence = zone("PL-1", ZoneType.MINING_LICENCE, ZoneStatus.EXPIRED, DAY.minusYears(3), DAY.minusDays(1));
+            assertThat(screening.screen(mining("d1", 5.3, -2.0, 1.0, 0.9), List.of(licence)).outcome())
+                    .isEqualTo(Outcome.LICENSED);
+        }
+
+        @Test
+        void licenceExpiredBeforeTheWindowRaisesExpiredLicence() {
+            Zone licence = zone("PL-1", ZoneType.MINING_LICENCE, ZoneStatus.EXPIRED, DAY.minusYears(3), DAY.minusMonths(2));
+            Verdict v = screening.screen(mining("d1", 5.3, -2.0, 1.0, 0.9), List.of(licence));
+            assertThat(v.alertType()).isEqualTo(AlertType.EXPIRED_LICENCE);
+            assertThat(v.severity()).isEqualTo(Severity.MEDIUM);
+            assertThat(v.message()).contains("PL-1");
+        }
+
+        @Test
+        void suspendedLicenceDoesNotCover() {
+            Zone licence = zone("PL-1", ZoneType.MINING_LICENCE, ZoneStatus.SUSPENDED, DAY.minusYears(3), null);
+            assertThat(screening.screen(mining("d1", 5.3, -2.0, 1.0, 0.9), List.of(licence)).alertType())
+                    .isEqualTo(AlertType.EXPIRED_LICENCE);
+        }
+
+        @Test
+        void unlicensedSeverityDependsOnArea() {
+            assertThat(screening.screen(mining("big", 5.3, -2.0, 0.20, 0.9), List.of()).severity())
+                    .isEqualTo(Severity.HIGH);
+            Verdict small = screening.screen(mining("small", 5.3, -2.0, 0.01, 0.9), List.of());
+            assertThat(small.alertType()).isEqualTo(AlertType.UNLICENSED_MINING);
+            assertThat(small.severity()).isEqualTo(Severity.MEDIUM);
+        }
+
+        @Test
+        void fishingZonesDoNotLicenseMining() {
+            Verdict v = screening.screen(mining("d1", 5.3, -2.0, 0.2, 0.9), List.of(active("GH-EEZ", ZoneType.EEZ)));
+            assertThat(v.alertType()).isEqualTo(AlertType.UNLICENSED_MINING);
+        }
+    }
+
+    @Nested
+    class Fishing {
+
+        private final Zone eez = active("GH-EEZ", ZoneType.EEZ);
+        private final Zone iez = active("GH-IEZ", ZoneType.INSHORE_EXCLUSIVE_ZONE);
+        private final Zone mpa = active("GH-MPA-1", ZoneType.MARINE_PROTECTED_AREA);
+
+        @Test
+        void outsideEveryZoneIsOutOfJurisdiction() {
+            Verdict v = screening.screen(vessel("v1", 2.0, -1.0, dark(40)), List.of());
+            assertThat(v.outcome()).isEqualTo(Outcome.OUTSIDE_JURISDICTION);
+        }
+
+        @Test
+        void darkVesselInIezIsHigh() {
+            Verdict v = screening.screen(vessel("v1", 5.0, -0.8, dark(42)), List.of(eez, iez));
+            assertThat(v.alertType()).isEqualTo(AlertType.DARK_VESSEL_IEZ);
+            assertThat(v.severity()).isEqualTo(Severity.HIGH);
+            assertThat(v.zone()).isSameAs(iez);
+            assertThat(v.message()).contains("no AIS match").contains("~42 m").contains("radar");
+        }
+
+        @Test
+        void darkVesselInMpaIsHigh() {
+            Verdict v = screening.screen(vessel("v1", 5.0, -0.8, dark(30)), List.of(eez, mpa));
+            assertThat(v.alertType()).isEqualTo(AlertType.DARK_VESSEL_MPA);
+            assertThat(v.severity()).isEqualTo(Severity.HIGH);
+        }
+
+        @Test
+        void darkVesselElsewhereInEezIsMedium() {
+            Verdict v = screening.screen(vessel("v1", 4.0, -1.0, dark(60)), List.of(eez));
+            assertThat(v.alertType()).isEqualTo(AlertType.DARK_VESSEL_EEZ);
+            assertThat(v.severity()).isEqualTo(Severity.MEDIUM);
+        }
+
+        @Test
+        void aisVisibleLicensedVesselIsNotFlagged() {
+            Verdict v = screening.screen(vessel("v1", 4.0, -1.0, ais("627000001", true)), List.of(eez));
+            assertThat(v.outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+        }
+
+        @Test
+        void unknownLicenceIsNotTreatedAsUnlicensed() {
+            Verdict v = screening.screen(vessel("v1", 4.0, -1.0, ais("627000001", null)), List.of(eez));
+            assertThat(v.outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+        }
+
+        @Test
+        void aisVisibleUnlicensedVesselIsHigh() {
+            Verdict v = screening.screen(vessel("v1", 4.0, -1.0, ais("627000001", false)), List.of(eez));
+            assertThat(v.alertType()).isEqualTo(AlertType.UNLICENSED_VESSEL);
+            assertThat(v.severity()).isEqualTo(Severity.HIGH);
+            assertThat(v.message()).contains("627000001");
+        }
+
+        @Test
+        void closedSeasonOnlyAppliesInsideItsDates() {
+            Zone season = zone("CS-2026", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE, DAY.minusDays(10), DAY.plusDays(20));
+            Zone pastSeason = zone("CS-2025", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE,
+                    DAY.minusYears(1), DAY.minusYears(1).plusMonths(1));
+
+            Verdict during = screening.screen(vessel("v1", 4.0, -1.0, ais("627000001", true)), List.of(eez, season));
+            assertThat(during.alertType()).isEqualTo(AlertType.CLOSED_SEASON_ACTIVITY);
+            assertThat(during.severity()).isEqualTo(Severity.HIGH);
+
+            Verdict after = screening.screen(vessel("v2", 4.0, -1.0, ais("627000001", true)), List.of(eez, pastSeason));
+            assertThat(after.outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+        }
+
+        @Test
+        void iezTakesPriorityOverClosedSeasonForDarkVessels() {
+            Zone season = zone("CS-2026", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE, DAY.minusDays(10), DAY.plusDays(20));
+            Verdict v = screening.screen(vessel("v1", 5.0, -0.8, dark(42)), List.of(eez, season, iez));
+            assertThat(v.alertType()).isEqualTo(AlertType.DARK_VESSEL_IEZ);
+        }
+
+        @Test
+        void fishingDetectionWithoutVesselEvidenceIsRejected() {
+            assertThatThrownBy(() -> screening.screen(vessel("v1", 4.0, -1.0, null), List.of(eez)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void alertsNeverCallAVesselIllegal() {
+            for (var v : List.of(dark(40), ais("1", false))) {
+                for (var zones : List.of(List.of(eez), List.of(eez, iez), List.of(eez, mpa))) {
+                    String msg = screening.screen(vessel("v", 5.0, -0.8, v), zones).message();
+                    assertThat(msg.toLowerCase()).doesNotContain("illegal");
+                }
+            }
+        }
+    }
+
+    @Nested
+    class AlertKeys {
+
+        @Test
+        void sameCellSameKeyDifferentCellDifferentKey() {
+            String a = screening.alertKey(AlertType.UNLICENSED_MINING, 5.3001, -2.0001);
+            String b = screening.alertKey(AlertType.UNLICENSED_MINING, 5.3049, -2.0049);
+            String c = screening.alertKey(AlertType.UNLICENSED_MINING, 5.3201, -2.0001);
+            assertThat(a).isEqualTo(b).isNotEqualTo(c);
+        }
+
+        @Test
+        void typeAndDomainArePartOfTheKey() {
+            assertThat(screening.alertKey(AlertType.UNLICENSED_MINING, 5.3, -2.0))
+                    .isNotEqualTo(screening.alertKey(AlertType.EXPIRED_LICENCE, 5.3, -2.0))
+                    .startsWith("MINING:");
+        }
+
+        @Test
+        void cellsAreStableAcrossZero() {
+            // Truncation would merge -0.004 and +0.004 into cell 0; floor keeps them apart.
+            assertThat(screening.alertKey(AlertType.DARK_VESSEL_EEZ, 4.0, -0.004))
+                    .isNotEqualTo(screening.alertKey(AlertType.DARK_VESSEL_EEZ, 4.0, 0.004));
+        }
+    }
+}

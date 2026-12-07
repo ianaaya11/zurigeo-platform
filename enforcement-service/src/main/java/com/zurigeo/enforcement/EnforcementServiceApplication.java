@@ -1,0 +1,14 @@
+package com.zurigeo.enforcement;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class EnforcementServiceApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(EnforcementServiceApplication.class, args);
+    }
+}

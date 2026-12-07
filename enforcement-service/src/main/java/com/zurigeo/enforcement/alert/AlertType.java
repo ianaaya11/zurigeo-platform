@@ -1,0 +1,25 @@
+package com.zurigeo.enforcement.alert;
+
+import com.zurigeo.enforcement.common.Domain;
+
+public enum AlertType {
+    // MINING
+    UNLICENSED_MINING(Domain.MINING),
+    EXPIRED_LICENCE(Domain.MINING),
+    // FISHING: "dark" means no AIS match, which is a lead, never proof of illegality
+    DARK_VESSEL_IEZ(Domain.FISHING),
+    DARK_VESSEL_MPA(Domain.FISHING),
+    DARK_VESSEL_EEZ(Domain.FISHING),
+    UNLICENSED_VESSEL(Domain.FISHING),
+    CLOSED_SEASON_ACTIVITY(Domain.FISHING);
+
+    private final Domain domain;
+
+    AlertType(Domain domain) {
+        this.domain = domain;
+    }
+
+    public Domain domain() {
+        return domain;
+    }
+}
