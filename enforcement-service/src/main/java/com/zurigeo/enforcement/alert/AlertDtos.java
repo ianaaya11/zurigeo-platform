@@ -1,4 +1,4 @@
-package com.zurigeo.enforcement.alert;
+yespackage com.zurigeo.enforcement.alert;
 
 import java.time.Instant;
 

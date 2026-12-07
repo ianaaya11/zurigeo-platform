@@ -44,6 +44,7 @@ services:
       context: .
       args: { SERVICE: enforcement-service }
     image: zurigeo/enforcement-service:local
+    restart: on-failure            # safety net, as Kubernetes would provide
     environment:
       SPRING_PROFILES_ACTIVE: local                # dev JWT secret + POST /dev/token. Demo only.
       DB_URL: jdbc:postgresql://postgres:5432/zurigeo
@@ -60,6 +61,7 @@ services:
       context: .
       args: { SERVICE: notification-service }
     image: zurigeo/notification-service:local
+    restart: on-failure            # safety net, as Kubernetes would provide
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ZURIGEO_NOTIFY_WEBHOOK_URL: ${ZURIGEO_NOTIFY_WEBHOOK_URL:-}   # optional Slack/Teams webhook
@@ -72,6 +74,7 @@ services:
       context: .
       args: { SERVICE: vessel-tracking-service }
     image: zurigeo/vessel-tracking-service:local
+    restart: on-failure            # safety net, as Kubernetes would provide
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     ports: ["${VESSEL_TRACKING_PORT:-8082}:8082"]

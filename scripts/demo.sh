@@ -64,6 +64,7 @@ call GET "/api/alerts/$ALERT" "$ANALYST" | jq -r '"  alert #\(.id): \(.occurrenc
 
 bold "Vessels: radar + AIS + licence register -> vessel-tracking-service (Kafka Streams) -> enforcement"
 T=$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ)          # image taken an hour ago
+LOITER_START=$(( $(date +%s) / 60 * 60 - 4 * 3600 ))  # loitering track began 4 h ago (whole minute)
 LATER=$(date -u -v-45M +%Y-%m-%dT%H:%M:%SZ)     # AIS feed has moved past the match window
 produce() {                                     # produce TOPIC < "key|json" lines
   docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
@@ -83,6 +84,11 @@ echo '627000001|{"mmsi":"627000001","vesselName":"Nana Ama","licenceNumber":"FV-
   ping 627000001 "$LATER" 4.2003 -1.5002 30    # later reports in each cell: the feed has caught up
   ping 627000002 "$LATER" 4.4003 -1.2002 30
   ping 636000009 "$LATER" 5.0503 -0.8102 70    # a cargo ship passing the IEZ cell later (no match)
+  # Declared CARGO, but 2.5 h at ~1.5 kn inside the IEZ: the AIS-only loitering path, no satellite needed.
+  for m in 0 15 30 45 60 75 90 105 120 135 150; do
+    when=$(date -u -r $((LOITER_START + m * 60)) +%Y-%m-%dT%H:%M:%SZ)
+    echo "636000777|{\"mmsi\":\"636000777\",\"timestamp\":\"$when\",\"lat\":5.10$((m / 15)),\"lon\":-0.70,\"speedKnots\":1.5,\"courseDeg\":200,\"shipType\":70,\"vesselName\":\"OCEAN TRADER\"}"
+  done
 } | produce zurigeo.ais-positions.v1
 {
   radar "sar-dark-$RUN"  5.02 -0.81 42         # no AIS anywhere near: dark, inside the IEZ
@@ -104,8 +110,12 @@ for id in "sar-dark-$RUN" "sar-unlic-$RUN" "sar-lic-$RUN"; do
 done
 DARK=$(outcome "sar-dark-$RUN" | jq -r .alertId)
 UNLIC=$(outcome "sar-unlic-$RUN" | jq -r .alertId)
+LOITER_ID="ais-loiter:636000777:$((LOITER_START * 1000))"
+outcome "$LOITER_ID" | jq -r '"  \(.detectionId): declared type \(.shipType), \(.loiterMinutes) min at \(.speedKnots) kn -> \(.outcome)"'
+LOITER=$(outcome "$LOITER_ID" | jq -r .alertId)
 call GET "/api/alerts/$DARK" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 call GET "/api/alerts/$UNLIC" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
+call GET "/api/alerts/$LOITER" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 
 bold "Case workflow"
 CASE=$(call POST /api/cases "$ANALYST" "{\"alertId\":$DARK,\"notes\":\"Request Navy patrol check\"}" | jq -r .id)

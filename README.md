@@ -86,6 +86,8 @@ a rejected officer action), and prints the audit trail and the notifications tha
     Vessel detected by radar (~42 m) with no AIS match inside the Inshore Exclusive Zone (GH-IEZ) on 2026-12-07
   alert #4 [HIGH] UNLICENSED_VESSEL
     Vessel detected by radar (~38 m) MMSI 627000002 broadcasting AIS but not on the licensed-vessel register
+  alert #3 [MEDIUM] LOITERING_RESTRICTED
+    Vessel MMSI 636000777 (declared cargo) spent 2.0 h at fishing speed, average 1.5 kn inside the IEZ
 
 == Case workflow
   analyst opened case #1 (alert is now ACKNOWLEDGED)
@@ -113,6 +115,8 @@ not the legal boundaries.
 | FISHING | no AIS match, elsewhere in the EEZ | `DARK_VESSEL_EEZ`, MEDIUM |
 | FISHING | broadcasting AIS but not on the licensed-vessel register | `UNLICENSED_VESSEL`, HIGH |
 | FISHING | vessel ≥ 20 m inside the IEZ or an MPA, AIS status unknown (coverage gap) | `AIS_UNKNOWN_RESTRICTED`, MEDIUM |
+| FISHING | AIS track: 2 h+ at fishing speed inside the IEZ or an MPA, **whatever ship type it declares** | `LOITERING_RESTRICTED`: HIGH if a known fishing vessel, MEDIUM if it declares something else |
+| FISHING | loitering inside a `PORT_AREA` zone (anchorages, port approaches) | not flagged: waiting to berth |
 | FISHING | outside every zone | `OUTSIDE_JURISDICTION` |
 
 - **Judged on imagery dates, not today.** Ground mined while a licence was live is not flagged after
@@ -141,6 +145,12 @@ there, and whether that vessel is licensed:
   every passing tanker would be an "unlicensed vessel".
 - **Sources that already match AIS** (Global Fishing Watch does) skip correlation and go straight to the
   licence lookup. Any other radar or optical source works by publishing `VesselDetectionEvent`s.
+- **Loitering from AIS alone.** A second branch keys AIS reports by vessel and tracks each one's stretch
+  at fishing speed (≤ 5 kn, no reporting gap over 30 min). Two hours in, it emits one `AIS_LOITERING`
+  detection per stretch. The declared ship type is self-reported, and a trawler broadcasting as "cargo"
+  is a known IUU tactic, so behaviour counts, not the label. Enforcement decides whether the location
+  matters (IEZ, MPA, port area), because it owns the zone boundaries; one alert per vessel, so a repeat
+  loiterer escalates. No satellite pass needed: flagged within hours of the activity.
 - **Exactly-once** (`exactly_once_v2`): state, output and offsets commit atomically, so a restart can't
   double-emit or lose a detection. The register is a compacted topic read as a `GlobalKTable`.
 - Tested with `TopologyTestDriver` (no broker): matching, late AIS, border cells, stalled feed,
@@ -159,8 +169,8 @@ The software adds seconds to minutes; the satellite data decides the rest.
 
 With Global Fishing Watch data this is **investigative intelligence** (days later: patterns, evidence,
 patrol planning). With tasked commercial radar it is **hours**, fast enough to send a patrol. An
-AIS-visible unlicensed fishing vessel could be flagged in **minutes** by screening AIS positions
-directly (see next steps); dark vessels always need a satellite pass.
+AIS-visible vessel loitering in a restricted zone is flagged **as soon as the 2-hour threshold is
+reached**, from AIS alone; dark vessels always need a satellite pass.
 
 ## Design decisions
 
@@ -197,21 +207,23 @@ Stated plainly rather than hidden:
 3. **The AIS watermark is per stream task.** A partition whose cells get little AIS traffic advances
    slowly, so its detections fall back to "AIS status unknown" after 30 min (the safe direction: no
    false "dark" leads). A feed-wide watermark (heartbeat topic broadcast to every task) would fix it.
-4. **AIS-only fast path:** screen live AIS positions against the register and the IEZ to flag visible
-   unlicensed fishing vessels within minutes, without waiting for a satellite pass.
-5. Persistent-target detection (the same unmatched hull across several passes) and an
-   offshore-infrastructure exclusion layer (Jubilee, TEN and Sankofa platforms are permanent radar targets).
+4. **Loitering uses speed only.** Track shape (zig-zag trawl patterns, circling) and encounters
+   between two vessels (transshipment) would sharpen it.
+5. Repeated radar sightings of the same unmatched hull across passes (dark vessels holding position),
+   with an offshore-infrastructure exclusion layer first (Jubilee, TEN and Sankofa platforms are
+   permanent radar targets).
 6. Kubernetes manifests for AWS EKS (MSK for Kafka, RDS for Postgres, secrets in Secrets Manager).
    Liveness and readiness probes are already exposed at `/actuator/health/{liveness,readiness}`.
 
 ## Testing
 
 ```bash
-./gradlew build      # 89 tests; integration tests need Docker
+./gradlew build      # 98 tests; integration tests need Docker
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
-  machine, event validation, notification routing and de-duplication, AIS matching and grid cells.
+  machine, event validation, notification routing and de-duplication, AIS matching and grid cells,
+  loitering (declared type vs behaviour, port areas, repeat offenders).
 - **Stream tests (TopologyTestDriver, in memory):** the whole Kafka Streams topology including
   repartitioning, state stores, wall-clock punctuation and the GlobalKTable join.
 - **Integration tests (Testcontainers, real PostGIS and Kafka):** a detection over Kafka raises an

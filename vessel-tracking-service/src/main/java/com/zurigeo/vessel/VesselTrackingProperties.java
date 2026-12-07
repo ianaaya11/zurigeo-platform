@@ -17,6 +17,10 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param aisRetention         how much AIS history to keep (GFW radar arrives ~5 days late)
  * @param punctuateInterval    how often pending detections are re-checked
  * @param partitions           partitions for the by-cell repartition topic
+ * @param loiterMaxSpeedKnots  at or below this an AIS report counts as "fishing speed" (trawling is ~2-5 kn)
+ * @param loiterMinDuration    a slow stretch this long becomes a loitering detection
+ * @param loiterMaxGap         a reporting gap longer than this breaks the stretch
+ * @param loiterMinReports     minimum AIS reports in the stretch (guards against two lonely pings)
  */
 @ConfigurationProperties("zurigeo.vessel")
 public record VesselTrackingProperties(
@@ -28,7 +32,11 @@ public record VesselTrackingProperties(
         @DefaultValue("30m") Duration maxWait,
         @DefaultValue("7d") Duration aisRetention,
         @DefaultValue("5s") Duration punctuateInterval,
-        @DefaultValue("3") int partitions) {
+        @DefaultValue("3") int partitions,
+        @DefaultValue("5") double loiterMaxSpeedKnots,
+        @DefaultValue("2h") Duration loiterMinDuration,
+        @DefaultValue("30m") Duration loiterMaxGap,
+        @DefaultValue("4") int loiterMinReports) {
 
     public VesselTrackingProperties {
         double maxTravelMeters = baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds();
@@ -43,7 +51,7 @@ public record VesselTrackingProperties(
 
     public static VesselTrackingProperties defaults() {
         return new VesselTrackingProperties(0.1, Duration.ofMinutes(10), 500, 10, 25, Duration.ofMinutes(30),
-                Duration.ofDays(7), Duration.ofSeconds(5), 3);
+                Duration.ofDays(7), Duration.ofSeconds(5), 3, 5, Duration.ofHours(2), Duration.ofMinutes(30), 4);
     }
 
     public static double knotsToMps(double knots) {

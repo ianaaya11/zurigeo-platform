@@ -17,7 +17,9 @@ public enum ZoneType {
     /** Marine protected area (no-take). */
     MARINE_PROTECTED_AREA(Domain.FISHING),
     /** Annual closed season: validFrom..validTo are the season dates (re-entered every year). */
-    CLOSED_SEASON(Domain.FISHING);
+    CLOSED_SEASON(Domain.FISHING),
+    /** Port approaches and anchorages: slow ships here are waiting to berth, so loitering is not a lead. */
+    PORT_AREA(Domain.FISHING);
 
     private final Domain domain;
 

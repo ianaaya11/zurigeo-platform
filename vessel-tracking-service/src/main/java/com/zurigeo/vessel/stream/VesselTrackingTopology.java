@@ -28,14 +28,16 @@ import com.zurigeo.vessel.correlation.CellInput;
 import com.zurigeo.vessel.correlation.Correlated;
 import com.zurigeo.vessel.correlation.CorrelationProcessor;
 import com.zurigeo.vessel.correlation.GeoCells;
+import com.zurigeo.vessel.correlation.LoiterState;
+import com.zurigeo.vessel.correlation.LoiteringProcessor;
 import com.zurigeo.vessel.correlation.PendingDetection;
 
 /**
  * <pre>
  * vessel-detections ─┬─ already AIS-matched by the source (GFW) ────────────────┐
  *                    └─ unmatched ─▶ key by cell ─┐                            │
- * ais-positions ─▶ key by cell (+ border cells) ──┴▶ repartition ▶ correlate ──┴▶ ⋈ licensed-vessels ▶ detections
- *                                                                                  (GlobalKTable)
+ * ais-positions ─┬▶ key by cell (+ border cells) ─┴▶ repartition ▶ correlate ──┴▶ ⋈ licensed-vessels ─┐
+ *                └▶ key by MMSI ▶ repartition ▶ loitering ▶ ⋈ licensed-vessels ───────────────────────────┴▶ detections
  * </pre>
  * Built as a plain function of a StreamsBuilder so tests run it in TopologyTestDriver, no broker.
  */
@@ -60,6 +62,9 @@ public final class VesselTrackingTopology {
         builder.addStateStore(Stores.keyValueStoreBuilder(
                 Stores.persistentKeyValueStore(CorrelationProcessor.WATERMARK_STORE),
                 Serdes.String(), Serdes.Long()));
+        builder.addStateStore(Stores.keyValueStoreBuilder(
+                Stores.persistentKeyValueStore(LoiteringProcessor.STORE),
+                Serdes.String(), JsonSerde.of(LoiterState.class)));
 
         GlobalKTable<String, LicensedVessel> register = builder.globalTable(Topics.LICENSED_VESSELS,
                 Consumed.with(Serdes.String(), JsonSerde.of(LicensedVessel.class)),
@@ -78,9 +83,11 @@ public final class VesselTrackingTopology {
                 .filter((k, d) -> d.aisMatched() == null, Named.as("needs-matching"))
                 .map((k, d) -> org.apache.kafka.streams.KeyValue.pair(cells.cellOf(d.lat(), d.lon()), CellInput.of(d)));
 
-        KStream<String, CellInput> aisByCell = builder
+        KStream<String, AisPosition> aisPositions = builder
                 .stream(Topics.AIS_POSITIONS, Consumed.with(Serdes.String(), JsonSerde.of(AisPosition.class)))
-                .filter((k, a) -> a != null && a.mmsi() != null && a.timestamp() != null, Named.as("valid-ais"))
+                .filter((k, a) -> a != null && a.mmsi() != null && a.timestamp() != null, Named.as("valid-ais"));
+
+        KStream<String, CellInput> aisByCell = aisPositions
                 .flatMap((k, a) -> cells.cellsWithin(a.lat(), a.lon(), props.borderMarginMeters()).stream()
                         .map(cell -> org.apache.kafka.streams.KeyValue.pair(cell, CellInput.of(a))).toList());
 
@@ -93,9 +100,19 @@ public final class VesselTrackingTopology {
                         CorrelationProcessor.WATERMARK_STORE);
 
         KeyValueMapper<String, Correlated, String> byMmsi = (k, c) -> c.mmsi() == null ? NO_MMSI : c.mmsi();
-        KStream<String, DetectionEvent> out = correlated.merge(preMatched)
-                .leftJoin(register, byMmsi, VesselTrackingTopology::toDetection)
-                .selectKey((k, e) -> e.detectionId());
+        KStream<String, DetectionEvent> imaged = correlated.merge(preMatched)
+                .leftJoin(register, byMmsi, VesselTrackingTopology::toDetection);
+
+        // AIS-only path: no satellite pass needed. Keyed by MMSI so one task sees a vessel's whole track.
+        KStream<String, DetectionEvent> loitering = aisPositions
+                .selectKey((k, a) -> a.mmsi())
+                .repartition(Repartitioned.<String, AisPosition>as("by-mmsi")
+                        .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(AisPosition.class))
+                        .withNumberOfPartitions(props.partitions()))
+                .process(() -> new LoiteringProcessor(props), Named.as("loitering"), LoiteringProcessor.STORE)
+                .leftJoin(register, (k, e) -> e.vessel().mmsi(), VesselTrackingTopology::withLicence);
+
+        KStream<String, DetectionEvent> out = imaged.merge(loitering).selectKey((k, e) -> e.detectionId());
 
         out.to(Topics.DETECTIONS, Produced.with(Serdes.String(), JsonSerde.of(DetectionEvent.class)));
         return out;
@@ -114,6 +131,22 @@ public final class VesselTrackingTopology {
             return reg.validOn(c.detection().detectedAt().atZone(ZoneOffset.UTC).toLocalDate());
         }
         return Boolean.TRUE.equals(c.fishingVessel()) ? Boolean.FALSE : null;
+    }
+
+    /** Same rule for a loitering track, using the ship type the vessel declares. */
+    static DetectionEvent withLicence(DetectionEvent e, LicensedVessel reg) {
+        VesselInfo v = e.vessel();
+        // Plain ifs on purpose: a ternary mixing validOn()'s primitive boolean with null unboxes to an NPE.
+        Boolean licensed = null;
+        if (reg != null) {
+            licensed = reg.validOn(e.imageryEnd());
+        } else if (v.declaresFishing()) {
+            licensed = Boolean.FALSE;
+        }
+        return new DetectionEvent(e.detectionId(), e.sweepId(), e.domain(), e.detectedAt(), e.imageryStart(),
+                e.imageryEnd(), e.lat(), e.lon(), e.areaKm2(), e.region(), e.district(), e.kind(), e.confidence(),
+                new VesselInfo(v.mmsi(), v.aisMatched(), v.lengthM(), licensed, v.source(), v.shipType(),
+                        v.speedKnots(), v.loiterMinutes()));
     }
 
     static DetectionEvent toDetection(Correlated c, LicensedVessel reg) {

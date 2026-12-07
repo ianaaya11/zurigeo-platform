@@ -13,13 +13,15 @@ public final class DetectionDtos {
                                 LocalDate imageryStart, LocalDate imageryEnd, double lat, double lon,
                                 double areaKm2, String region, String district, String kind, double confidence,
                                 String mmsi, Boolean aisMatched, Double vesselLengthM, Boolean vesselLicensed,
-                                String vesselSource, Outcome outcome, String zoneCode, Long alertId) {
+                                String vesselSource, Integer shipType, Double speedKnots, Integer loiterMinutes,
+                                Outcome outcome, String zoneCode, Long alertId) {
 
         public static DetectionView of(Detection d) {
             return new DetectionView(d.getId(), d.getDetectionId(), d.getSweepId(), d.getDomain(), d.getDetectedAt(),
                     d.getImageryStart(), d.getImageryEnd(), d.getLat(), d.getLon(), d.getAreaKm2(), d.getRegion(),
                     d.getDistrict(), d.getKind(), d.getConfidence(), d.getMmsi(), d.getAisMatched(),
-                    d.getVesselLengthM(), d.getVesselLicensed(), d.getVesselSource(), d.getOutcome(),
+                    d.getVesselLengthM(), d.getVesselLicensed(), d.getVesselSource(), d.getShipType(),
+                    d.getSpeedKnots(), d.getLoiterMinutes(), d.getOutcome(),
                     d.getZone() == null ? null : d.getZone().getCode(),
                     d.getAlert() == null ? null : d.getAlert().getId());
         }

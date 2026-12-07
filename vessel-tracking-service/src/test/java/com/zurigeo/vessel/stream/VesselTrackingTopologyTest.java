@@ -187,6 +187,63 @@ class VesselTrackingTopologyTest {
         assertThat(e.vessel().source()).isEqualTo("GFW_SAR");
     }
 
+    // ---- loitering (AIS-only path) ----------------------------------------------------------------
+
+    /** One AIS report every 15 minutes for {@code minutes}, at {@code knots}, drifting slightly. */
+    void track(String mmsi, Integer shipType, Instant from, int minutes, double knots) {
+        for (int m = 0; m <= minutes; m += 15) {
+            ais.pipeInput(mmsi, new AisPosition(mmsi, from.plus(Duration.ofMinutes(m)), 5.10 + m * 0.0001, -0.70,
+                    knots, 200.0, shipType, "VESSEL " + mmsi));
+        }
+    }
+
+    java.util.List<DetectionEvent> loiteringOut() {
+        return out.readValuesToList().stream().filter(e -> "AIS_LOITERING".equals(e.kind())).toList();
+    }
+
+    @Test
+    void twoHoursAtFishingSpeedEmitsOneLoiteringDetectionWhateverTheDeclaredType() {
+        track("636000777", CARGO, T, 150, 1.5);                     // declared cargo, 2.5 h at 1.5 kn
+        var events = loiteringOut();
+        assertThat(events).hasSize(1);                              // one per stretch, not one per report
+        DetectionEvent e = events.getFirst();
+        assertThat(e.detectionId()).isEqualTo("ais-loiter:636000777:" + T.toEpochMilli());
+        assertThat(e.vessel().loiterMinutes()).isEqualTo(120);      // emitted as soon as the threshold is reached
+        assertThat(e.vessel().shipType()).isEqualTo(CARGO);
+        assertThat(e.vessel().speedKnots()).isEqualTo(1.5);
+        assertThat(e.vessel().licensed()).isNull();                 // cargo: licence question doesn't apply
+        assertThat(e.lat()).isBetween(5.10, 5.12);
+    }
+
+    @Test
+    void shortStretchesAndTransitSpeedsAreIgnored() {
+        track("1", AisPosition.SHIP_TYPE_FISHING, T, 90, 2.0);      // only 1.5 h
+        track("2", AisPosition.SHIP_TYPE_FISHING, T, 300, 11.0);    // steaming through
+        assertThat(loiteringOut()).isEmpty();
+    }
+
+    @Test
+    void aBurstOfSpeedOrAReportingGapRestartsTheStretch() {
+        track("3", AisPosition.SHIP_TYPE_FISHING, T, 75, 2.0);
+        ais.pipeInput("3", new AisPosition("3", T.plus(Duration.ofMinutes(80)), 5.1, -0.7, 12.0, 0.0, 30, "x"));
+        track("3", AisPosition.SHIP_TYPE_FISHING, T.plus(Duration.ofMinutes(85)), 75, 2.0);
+        track("4", AisPosition.SHIP_TYPE_FISHING, T, 75, 2.0);
+        track("4", AisPosition.SHIP_TYPE_FISHING, T.plus(Duration.ofMinutes(130)), 75, 2.0); // 55 min silent
+        assertThat(loiteringOut()).isEmpty();
+    }
+
+    @Test
+    void loiteringFishingVesselsGetTheRegisterLookup() {
+        register.pipeInput("627000010", new LicensedVessel("627000010", "Obaatan", "FV-2026-40", "TRAWL",
+                DAY.minusYears(1), null));
+        track("627000010", AisPosition.SHIP_TYPE_FISHING, T, 120, 2.5);
+        track("627000011", AisPosition.SHIP_TYPE_FISHING, T, 120, 2.5);
+        var byMmsi = loiteringOut().stream()
+                .collect(java.util.stream.Collectors.toMap(e -> e.vessel().mmsi(), e -> e.vessel()));
+        assertThat(byMmsi.get("627000010").licensed()).isTrue();
+        assertThat(byMmsi.get("627000011").licensed()).isFalse();
+    }
+
     @Test
     void malformedAndInvalidInputIsSkippedWithoutStoppingTheStream() {
         rawDetections.pipeInput("bad", "{not json");

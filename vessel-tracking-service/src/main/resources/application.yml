@@ -35,3 +35,7 @@ zurigeo:
     ais-retention: 7d
     punctuate-interval: 5s
     partitions: 3
+    loiter-max-speed-knots: 5
+    loiter-min-duration: 2h
+    loiter-max-gap: 30m
+    loiter-min-reports: 4

@@ -13,6 +13,8 @@ public enum AlertType {
     UNLICENSED_VESSEL(Domain.FISHING),
     /** Large vessel in a restricted zone, but no AIS data to compare against (coverage gap). */
     AIS_UNKNOWN_RESTRICTED(Domain.FISHING),
+    /** Hours at fishing speed inside the IEZ or an MPA, whatever ship type the vessel declares. */
+    LOITERING_RESTRICTED(Domain.FISHING),
     CLOSED_SEASON_ACTIVITY(Domain.FISHING);
 
     private final Domain domain;

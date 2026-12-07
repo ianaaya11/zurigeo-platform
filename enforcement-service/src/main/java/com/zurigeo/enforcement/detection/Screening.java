@@ -82,7 +82,20 @@ public class Screening {
         Optional<Zone> mpa = first(inForce, ZoneType.MARINE_PROTECTED_AREA);
         Optional<Zone> closed = first(inForce, ZoneType.CLOSED_SEASON);
         Optional<Zone> eez = first(inForce, ZoneType.EEZ);
+        Optional<Zone> port = first(inForce, ZoneType.PORT_AREA);
         String vessel = describe(v);
+
+        if (v.isLoitering()) {
+            if (port.isPresent()) {
+                return Verdict.noAlert(Outcome.NOT_FLAGGED, port.get(),
+                        "Loitering inside port/anchorage area " + port.get().getName());
+            }
+            Optional<Zone> restrictedZone = iez.or(() -> mpa);
+            if (restrictedZone.isPresent()) {
+                return loitering(d, v, restrictedZone.get(), vessel);
+            }
+            // Open EEZ: loitering is normal for licensed fishing; fall through to the licence check.
+        }
 
         if (v.isDark()) {
             if (iez.isPresent()) {
@@ -119,6 +132,57 @@ public class Screening {
         }
         return Verdict.noAlert(Outcome.NOT_FLAGGED, eez.orElse(inForce.getFirst()),
                 "AIS-matched vessel, no restriction applies");
+    }
+
+    /**
+     * Any vessel spending hours at fishing speed in the IEZ or an MPA. HIGH when we know it is a
+     * fishing vessel (declared, or on the register); MEDIUM when it declares something else: the
+     * declared type is self-reported, so the mismatch is itself worth a look. Keyed per vessel, so a
+     * repeat loiterer escalates instead of opening a new alert each time.
+     */
+    private Verdict loitering(DetectionEvent d, VesselInfo v, Zone zone, String vessel) {
+        boolean knownFishing = v.declaresFishing() || v.licensed() != null;
+        Severity severity = knownFishing ? Severity.HIGH : Severity.MEDIUM;
+        String speed = v.speedKnots() == null ? "" : String.format(Locale.ROOT, ", average %.1f kn", v.speedKnots());
+        String message = "%s (declared %s%s) spent %s at fishing speed%s inside %s (%s), %s"
+                .formatted(vessel, declaredType(v.shipType()), licence(v), hours(v.loiterMinutes()), speed,
+                        zone.getName(), zone.getCode(), window(d));
+        String key = "%s:%s:MMSI:%s".formatted(Domain.FISHING, AlertType.LOITERING_RESTRICTED,
+                v.mmsi() == null ? "unknown" : v.mmsi());
+        return new Verdict(Outcome.FLAGGED, AlertType.LOITERING_RESTRICTED, severity, key, zone, message);
+    }
+
+    private static String declaredType(Integer code) {
+        if (code == null) {
+            return "type unknown";
+        }
+        if (code == VesselInfo.SHIP_TYPE_FISHING) {
+            return "fishing";
+        }
+        if (code >= 70 && code <= 79) {
+            return "cargo";
+        }
+        if (code >= 80 && code <= 89) {
+            return "tanker";
+        }
+        if (code >= 60 && code <= 69) {
+            return "passenger";
+        }
+        if (code == 52) {
+            return "tug";
+        }
+        return "type " + code;
+    }
+
+    private static String licence(VesselInfo v) {
+        if (v.licensed() == null) {
+            return "";
+        }
+        return v.licensed() ? ", licensed" : ", not licensed";
+    }
+
+    private static String hours(Integer minutes) {
+        return minutes >= 120 ? String.format(Locale.ROOT, "%.1f h", minutes / 60.0) : minutes + " min";
     }
 
     private Verdict closedSeason(DetectionEvent d, Zone season, String vessel) {

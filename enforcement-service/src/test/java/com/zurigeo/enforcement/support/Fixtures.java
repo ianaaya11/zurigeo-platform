@@ -49,6 +49,11 @@ public final class Fixtures {
         return new VesselInfo(null, false, lengthM, null, "GFW_SAR");
     }
 
+    /** A vessel's AIS track showing {@code minutes} at fishing speed. */
+    public static VesselInfo loitering(String mmsi, Integer shipType, Boolean licensed, int minutes) {
+        return new VesselInfo(mmsi, true, null, licensed, "AIS", shipType, 1.6, minutes);
+    }
+
     public static VesselInfo unknownAis(Double lengthM) {
         return new VesselInfo(null, null, lengthM, null, "CLIENT_SAR");
     }

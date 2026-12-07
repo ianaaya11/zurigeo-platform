@@ -13,7 +13,8 @@ import java.time.LocalDate;
  * @param imageryStart start of the imagery window. Permits are judged against the imagery dates, not
  *                     today, so a licence live when the change happened still counts
  * @param imageryEnd   end of the imagery window (same day as start for a single vessel pass)
- * @param kind         e.g. VEGETATION_LOSS, BARE_SOIL, TURBID_WATER, SAR_VESSEL, OPTICAL_VESSEL
+ * @param kind         e.g. VEGETATION_LOSS, BARE_SOIL, TURBID_WATER, SAR_VESSEL, OPTICAL_VESSEL,
+ *                     AIS_LOITERING (a vessel's AIS track, not an image: start..end of the stretch)
  * @param confidence   classifier confidence 0..1
  * @param vessel       vessel evidence; required for FISHING, null for MINING
  */

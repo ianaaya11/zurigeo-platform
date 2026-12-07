@@ -81,6 +81,15 @@ public class Detection {
     @Column(name = "vessel_source")
     private String vesselSource;
 
+    @Column(name = "ship_type")
+    private Integer shipType;
+
+    @Column(name = "speed_knots")
+    private Double speedKnots;
+
+    @Column(name = "loiter_minutes")
+    private Integer loiterMinutes;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Outcome outcome;
@@ -118,6 +127,9 @@ public class Detection {
             this.vesselLengthM = v.lengthM();
             this.vesselLicensed = v.licensed();
             this.vesselSource = v.source();
+            this.shipType = v.shipType();
+            this.speedKnots = v.speedKnots();
+            this.loiterMinutes = v.loiterMinutes();
         }
         this.outcome = verdict.outcome();
         this.zone = verdict.zone();
@@ -143,6 +155,9 @@ public class Detection {
     public Double getVesselLengthM() { return vesselLengthM; }
     public Boolean getVesselLicensed() { return vesselLicensed; }
     public String getVesselSource() { return vesselSource; }
+    public Integer getShipType() { return shipType; }
+    public Double getSpeedKnots() { return speedKnots; }
+    public Integer getLoiterMinutes() { return loiterMinutes; }
     public Outcome getOutcome() { return outcome; }
     public Zone getZone() { return zone; }
     public Alert getAlert() { return alert; }

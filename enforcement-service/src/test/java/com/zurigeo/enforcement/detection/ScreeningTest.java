@@ -4,6 +4,7 @@ import static com.zurigeo.enforcement.support.Fixtures.DAY;
 import static com.zurigeo.enforcement.support.Fixtures.active;
 import static com.zurigeo.enforcement.support.Fixtures.ais;
 import static com.zurigeo.enforcement.support.Fixtures.dark;
+import static com.zurigeo.enforcement.support.Fixtures.loitering;
 import static com.zurigeo.enforcement.support.Fixtures.mining;
 import static com.zurigeo.enforcement.support.Fixtures.unknownAis;
 import static com.zurigeo.enforcement.support.Fixtures.vessel;
@@ -158,6 +159,61 @@ class ScreeningTest {
                     .isEqualTo(Outcome.NOT_FLAGGED);                         // open EEZ: no restriction applies
         }
 
+        @Nested
+        class Loitering {
+
+            private final Zone port = active("GH-TEMA-ANCH", ZoneType.PORT_AREA);
+            private static final int CARGO = 70;
+
+            @Test
+            void declaredCargoShipLoiteringInIezIsAMediumLeadThatShowsTheMismatch() {
+                Verdict v = screening.screen(vessel("l1", 5.0, -0.8, loitering("636000777", CARGO, null, 150)),
+                        List.of(eez, iez));
+                assertThat(v.alertType()).isEqualTo(AlertType.LOITERING_RESTRICTED);
+                assertThat(v.severity()).isEqualTo(Severity.MEDIUM);
+                assertThat(v.message()).contains("declared cargo").contains("2.5 h").contains("GH-IEZ")
+                        .contains("636000777");
+            }
+
+            @Test
+            void knownFishingVesselsLoiteringInRestrictedZonesAreHigh() {
+                // Declared fishing, or on the register: a licence for the EEZ does not cover the IEZ.
+                assertThat(screening.screen(vessel("l1", 5.0, -0.8, loitering("1", 30, null, 150)),
+                        List.of(eez, iez)).severity()).isEqualTo(Severity.HIGH);
+                Verdict licensed = screening.screen(vessel("l2", 5.0, -0.8, loitering("2", null, true, 150)),
+                        List.of(eez, mpa));
+                assertThat(licensed.severity()).isEqualTo(Severity.HIGH);
+                assertThat(licensed.message()).contains("licensed");
+            }
+
+            @Test
+            void portAndAnchorageAreasSuppressLoitering() {
+                Verdict v = screening.screen(vessel("l1", 5.0, -0.8, loitering("636000777", CARGO, null, 600)),
+                        List.of(eez, iez, port));
+                assertThat(v.outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+                assertThat(v.zone()).isSameAs(port);
+            }
+
+            @Test
+            void loiteringInTheOpenEezIsNormalUnlessUnlicensed() {
+                assertThat(screening.screen(vessel("l1", 4.0, -1.0, loitering("1", 30, true, 300)), List.of(eez))
+                        .outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+                assertThat(screening.screen(vessel("l2", 4.0, -1.0, loitering("2", 30, false, 300)), List.of(eez))
+                        .alertType()).isEqualTo(AlertType.UNLICENSED_VESSEL);
+            }
+
+            @Test
+            void repeatLoiteringByOneVesselLandsOnOneAlertWhereverItHappens() {
+                String a = screening.screen(vessel("l1", 5.0, -0.8, loitering("636000777", CARGO, null, 150)),
+                        List.of(eez, iez)).alertKey();
+                String b = screening.screen(vessel("l2", 5.25, -0.55, loitering("636000777", CARGO, null, 200)),
+                        List.of(eez, iez)).alertKey();
+                String other = screening.screen(vessel("l3", 5.0, -0.8, loitering("636000888", CARGO, null, 150)),
+                        List.of(eez, iez)).alertKey();
+                assertThat(a).isEqualTo(b).isNotEqualTo(other);
+            }
+        }
+
         @Test
         void closedSeasonOnlyAppliesInsideItsDates() {
             Zone season = zone("CS-2026", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE, DAY.minusDays(10), DAY.plusDays(20));
@@ -187,7 +243,7 @@ class ScreeningTest {
 
         @Test
         void alertsNeverCallAVesselIllegal() {
-            for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0))) {
+            for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0), loitering("1", 70, null, 150))) {
                 for (var zones : List.of(List.of(eez), List.of(eez, iez), List.of(eez, mpa))) {
                     String msg = screening.screen(vessel("v", 5.0, -0.8, v), zones).message();
                     assertThat(msg.toLowerCase()).doesNotContain("illegal");
