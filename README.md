@@ -115,6 +115,8 @@ not the legal boundaries.
 | MINING | inside a licence that was expired, suspended or revoked then | `EXPIRED_LICENCE`, MEDIUM |
 | MINING | no licence; HIGH if ≥ 0.05 km² | `UNLICENSED_MINING`, HIGH / MEDIUM |
 | FISHING | no AIS match, inside the Inshore Exclusive Zone | `DARK_VESSEL_IEZ`, HIGH |
+| FISHING | canoe-sized target (< 15 m) with no AIS match, in the IEZ or open EEZ | not flagged: canoes carry no AIS, and the IEZ is theirs (still counts in an MPA or closed season) |
+| FISHING | small craft alongside a large vessel in the same image | `SAIKO_SUSPECTED`: HIGH if the vessel is a known fishing vessel or has no AIS match, MEDIUM otherwise |
 | FISHING | no AIS match, inside a marine protected area | `DARK_VESSEL_MPA`, HIGH |
 | FISHING | vessel present during a closed season | `CLOSED_SEASON_ACTIVITY`, HIGH |
 | FISHING | no AIS match, elsewhere in the EEZ | `DARK_VESSEL_EEZ`, MEDIUM |
@@ -142,8 +144,10 @@ there, and whether that vessel is licensed:
 - **Spatial join on a keyed stream.** Kafka joins by key, so both streams are re-keyed by a ~11 km
   grid cell. An AIS report near a cell border is also sent to the neighbouring cell (1 to 4 cells, not
   9), so a match across a border is never missed.
-- **Plausibility, not just proximity.** An AIS report matches if it is within ±10 min of the image and
-  within the distance the vessel could have travelled at its reported speed (plus GPS/radar error).
+- **Plausibility, not just proximity.** An AIS report matches if it is within ±10 min of the image,
+  within the distance the vessel could have travelled at its reported speed (plus GPS/radar error),
+  and, when both lengths are known, of a similar size (within 2×). Without the size check a canoe
+  alongside a trawler takes the trawler's MMSI, which the first deployment of saiko detection showed.
 - **Waits for late AIS, then decides.** A detection is held in a state store until the AIS feed's
   event time passes the end of its window, then it is *matched* or *dark*. If the AIS feed stalls for
   30 min it goes out as *AIS status unknown*. Calling it "dark" without AIS data would manufacture leads.
@@ -163,6 +167,14 @@ there, and whether that vessel is licensed:
   `STATIONARY` (< 1 km covered), `MANOEUVRING` (2+ turns, or back near its start: trawling,
   purse-seining) or `STRAIGHT` (slow transit). A declared cargo ship that manoeuvres like a trawler
   moves from MEDIUM to HIGH.
+- **Small craft alongside a large vessel (saiko).** Trawlers passing catch to canoes at sea is invisible
+  to AIS, because canoes don't broadcast. With a source that resolves small boats (high-resolution
+  radar or optical; Sentinel-1 misses most canoes), a per-pass step groups detections by grid cell:
+  large targets (≥ 20 m) in their own cell, small ones (< 15 m) also in each neighbour within 200 m. A
+  large target waits ~1 min for the rest of its pass, then its small craft are counted; if there are
+  any, a derived `SMALL_CRAFT_ALONGSIDE` detection rejoins the radar stream, so it is AIS-correlated
+  and licence-checked like any other and the alert names the trawler. The trawler's own detection is
+  not held back.
 - **Encounters (possible transshipment).** Two vessels within 500 m, both ≤ 2 kn, for 2 h+. Step one
   runs on the by-cell stream the correlation already repartitions (no extra fan-out): each cell keeps a
   window of slow reports, and a report is compared with other vessels' reports within ±10 min, only in
@@ -235,9 +247,12 @@ Stated plainly rather than hidden:
 3. **The AIS watermark is per stream task.** A partition whose cells get little AIS traffic advances
    slowly, so its detections fall back to "AIS status unknown" after 30 min (the safe direction: no
    false "dark" leads). A feed-wide watermark (heartbeat topic broadcast to every task) would fix it.
-4. **Encounters need both vessels on AIS.** Saiko (trawlers passing catch to canoes at sea) involves
-   canoes that broadcast no AIS, so it is invisible here; it needs radar or optical detections of small
-   craft next to a trawler. Track-shape thresholds are fixed rules, not a trained classifier.
+4. **Small boats need the right sensor.** Saiko detection only works with a source that resolves
+   canoes, and only for the moment of the image; continuous coverage would need coastal radar tracks
+   (a radar track id standing in for the MMSI would let loitering and encounters run on canoes too).
+   When AIS gives no dimensions, a canoe right next to a trawler can still take its MMSI: a one-to-one
+   assignment of AIS identities per pass would close that. Track-shape thresholds are fixed rules, not
+   a trained classifier.
 5. Repeated radar sightings of the same unmatched hull across passes (dark vessels holding position),
    with an offshore-infrastructure exclusion layer first (Jubilee, TEN and Sankofa platforms are
    permanent radar targets).
@@ -247,12 +262,13 @@ Stated plainly rather than hidden:
 ## Testing
 
 ```bash
-./gradlew build      # 119 tests; integration tests need Docker
+./gradlew build      # 128 tests; integration tests need Docker
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
   machine, event validation, notification routing and de-duplication, AIS matching and grid cells,
-  loitering (declared type vs behaviour, track shape, port areas, repeat offenders), encounters.
+  loitering (declared type vs behaviour, track shape, port areas, repeat offenders), encounters,
+  small craft (canoes not flagged on their own, saiko clusters, size-aware AIS matching).
 - **Stream tests (TopologyTestDriver, in memory):** the whole Kafka Streams topology including
   repartitioning, state stores, wall-clock punctuation and the GlobalKTable join.
 - **Integration tests (Testcontainers, real PostGIS and Kafka):** a detection over Kafka raises an

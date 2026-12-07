@@ -51,4 +51,17 @@ class MatcherTest {
         AisPosition far = ais("far", T, 5.003, -0.8, 0.0);
         assertThat(matcher.bestMatch(detection(5.0, -0.8), List.of(far, near))).map(AisPosition::mmsi).hasValue("near");
     }
+
+    @Test
+    void aCanoeAlongsideATrawlerDoesNotTakeTheTrawlersIdentityWhenAisGivesItsLength() {
+        AisPosition trawler = new AisPosition("627000004", T, 5.0, -0.8, 0.3, null, 30, "GOLDEN NET", 52.0);
+        VesselDetectionEvent canoe = new VesselDetectionEvent("c", "s", T, 5.0008, -0.8, 9.0, 0.9, "SAR_VESSEL",
+                null, null, "CLIENT_SAR");
+        VesselDetectionEvent hull = new VesselDetectionEvent("h", "s", T, 5.0, -0.8, 35.0, 0.9, "SAR_VESSEL",
+                null, null, "CLIENT_SAR");                                // radar under-estimates: still a match
+        assertThat(matcher.bestMatch(canoe, List.of(trawler))).isEmpty();
+        assertThat(matcher.bestMatch(hull, List.of(trawler))).isPresent();
+        // Without AIS dimensions only position and time can decide.
+        assertThat(matcher.bestMatch(canoe, List.of(ais("627000004", T, 5.0, -0.8, 0.3)))).isPresent();
+    }
 }

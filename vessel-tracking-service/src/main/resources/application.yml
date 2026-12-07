@@ -33,6 +33,7 @@ zurigeo:
     cell-degrees: 0.1
     match-window: 10m
     base-tolerance-meters: 500
+    max-length-ratio: 2.0           # radar vs AIS length; rules out a canoe taking a trawler's MMSI
     default-speed-knots: 10
     max-speed-knots: 25
     max-wait: 30m
@@ -56,3 +57,8 @@ zurigeo:
       min-duration: 2h
       max-gap: 30m
       min-contacts: 4
+    small-craft:                    # canoes alongside a trawler in one image (saiko)
+      max-length-m: 15
+      large-min-length-m: 20
+      alongside-meters: 200
+      settle: 1m                    # wait for the rest of the pass before counting

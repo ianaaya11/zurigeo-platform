@@ -93,6 +93,14 @@ public class Screening {
             return encounter(d, v, iez.or(() -> mpa), eez.orElse(inForce.getFirst()));
         }
 
+        if (v.hasSmallCraftAlongside()) {
+            if (port.isPresent()) {
+                return Verdict.noAlert(Outcome.NOT_FLAGGED, port.get(),
+                        "Small craft alongside inside port/anchorage area " + port.get().getName());
+            }
+            return smallCraftAlongside(d, v, iez.or(() -> mpa).orElse(eez.orElse(inForce.getFirst())), vessel);
+        }
+
         if (v.isLoitering()) {
             if (port.isPresent()) {
                 return Verdict.noAlert(Outcome.NOT_FLAGGED, port.get(),
@@ -105,6 +113,18 @@ public class Screening {
             // Open EEZ: loitering is normal for licensed fishing; fall through to the licence check.
         }
 
+        if (v.isDark() && isSmallCraft(v)) {
+            // Canoes carry no AIS, and the IEZ is reserved for them: "no AIS match" is expected here.
+            if (mpa.isPresent()) {
+                return flag(d, AlertType.DARK_VESSEL_MPA, Severity.HIGH, mpa.get(),
+                        "%s inside marine protected area %s on %s".formatted(vessel, mpa.get().getName(), window(d)));
+            }
+            if (closed.isPresent()) {
+                return closedSeason(d, closed.get(), vessel);
+            }
+            return Verdict.noAlert(Outcome.NOT_FLAGGED, iez.or(() -> eez).orElse(inForce.getFirst()),
+                    "Small craft (canoe size) with no AIS match: canoes don't carry AIS, so this alone is no lead");
+        }
         if (v.isDark()) {
             if (iez.isPresent()) {
                 return flag(d, AlertType.DARK_VESSEL_IEZ, Severity.HIGH, iez.get(),
@@ -183,6 +203,33 @@ public class Screening {
         String key = "%s:%s:PAIR:%s|%s".formatted(Domain.FISHING, AlertType.ENCOUNTER_AT_SEA, a, b);
         return new Verdict(Outcome.FLAGGED, AlertType.ENCOUNTER_AT_SEA, severity, key, zone,
                 message + ": possible at-sea transshipment");
+    }
+
+    /**
+     * Small craft alongside a large vessel in one image: catch may be passing to canoes at sea (saiko),
+     * which AIS can't show because canoes don't broadcast. HIGH when the large vessel is a known fishing
+     * vessel (on the register or declared fishing) or has no AIS match; MEDIUM when it is AIS-visible but
+     * not known to fish (canoes also come alongside cargo ships to trade). Keyed per vessel when it is
+     * identified, so a repeat offender escalates.
+     */
+    private Verdict smallCraftAlongside(DetectionEvent d, VesselInfo v, Zone zone, String vessel) {
+        boolean knownFishing = v.licensed() != null;
+        Severity severity = knownFishing || v.isDark() ? Severity.HIGH : Severity.MEDIUM;
+        String evidence = v.isDark() ? " and no AIS match"
+                : Boolean.FALSE.equals(v.licensed()) ? ", a fishing vessel not on the licensed-vessel register"
+                : Boolean.TRUE.equals(v.licensed()) ? ", a licensed fishing vessel"
+                : "";
+        int n = v.smallCraftAlongside();
+        String message = "%s%s, with %d small craft alongside in the same image, inside %s (%s), %s: possible "
+                + "transfer of catch to canoes at sea (saiko)";
+        message = message.formatted(vessel, evidence, n, zone.getName(), zone.getCode(), window(d));
+        String key = v.mmsi() == null ? alertKey(AlertType.SAIKO_SUSPECTED, d.lat(), d.lon())
+                : "%s:%s:MMSI:%s".formatted(Domain.FISHING, AlertType.SAIKO_SUSPECTED, v.mmsi());
+        return new Verdict(Outcome.FLAGGED, AlertType.SAIKO_SUSPECTED, severity, key, zone, message);
+    }
+
+    private boolean isSmallCraft(VesselInfo v) {
+        return v.lengthM() != null && v.lengthM() < props.smallCraftMaxLengthM();
     }
 
     private static String track(String pattern) {

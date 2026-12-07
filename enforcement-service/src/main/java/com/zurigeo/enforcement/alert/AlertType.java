@@ -17,6 +17,8 @@ public enum AlertType {
     LOITERING_RESTRICTED(Domain.FISHING),
     /** Two vessels slow and alongside each other for hours at sea: possible transshipment. */
     ENCOUNTER_AT_SEA(Domain.FISHING),
+    /** Small craft alongside a large vessel in one image: possible transfer of catch to canoes (saiko). */
+    SAIKO_SUSPECTED(Domain.FISHING),
     CLOSED_SEASON_ACTIVITY(Domain.FISHING);
 
     private final Domain domain;

@@ -64,6 +64,12 @@ public final class Fixtures {
         return new VesselInfo(mmsi, true, null, licensed, "AIS", shipType, null, minutes, null, partner, partnerType);
     }
 
+    /** A large radar target with {@code canoes} small craft next to it in the same image. */
+    public static VesselInfo alongside(String mmsi, Boolean aisMatched, Boolean licensed, int canoes) {
+        return new VesselInfo(mmsi, aisMatched, 48.0, licensed, "CLIENT_SAR", null, null, null, null, null, null,
+                canoes);
+    }
+
     public static VesselInfo unknownAis(Double lengthM) {
         return new VesselInfo(null, null, lengthM, null, "CLIENT_SAR");
     }

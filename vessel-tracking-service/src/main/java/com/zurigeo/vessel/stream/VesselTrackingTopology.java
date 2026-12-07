@@ -33,17 +33,22 @@ import com.zurigeo.vessel.correlation.EncounterState;
 import com.zurigeo.vessel.correlation.GeoCells;
 import com.zurigeo.vessel.correlation.LoiterState;
 import com.zurigeo.vessel.correlation.LoiteringProcessor;
+import com.zurigeo.vessel.correlation.PassClusterProcessor;
+import com.zurigeo.vessel.correlation.PendingCluster;
 import com.zurigeo.vessel.correlation.PendingDetection;
 import com.zurigeo.vessel.correlation.ProximityProcessor;
 
 /**
  * <pre>
- * vessel-detections ─┬─ already AIS-matched by the source (GFW) ────────────────┐
+ * vessel-detections ─┬─ (+ SMALL_CRAFT_ALONGSIDE derived per pass, see below) ──┐
+ *                    ├─ already AIS-matched by the source (GFW) ────────────────┐
  *                    └─ unmatched ─▶ key by cell ─┐                            │
  * ais-positions ─┬▶ key by cell (+ border cells) ─┴▶ repartition ┬▶ correlate ┴▶ ⋈ licensed-vessels ─┐
  *                │                                                 └▶ proximity ▶ repartition by pair     │
  *                │                                                      ▶ encounters ▶ ⋈ licensed-vessels ─┤
  *                └▶ key by MMSI ▶ repartition ▶ loitering + track shape ▶ ⋈ licensed-vessels ───────────────┴▶ detections
+ *
+ * vessel-detections ▶ key by cell (small craft + border cells) ▶ repartition ▶ pass clustering ▶ back to the top
  * </pre>
  * Built as a plain function of a StreamsBuilder so tests run it in TopologyTestDriver, no broker.
  */
@@ -75,6 +80,13 @@ public final class VesselTrackingTopology {
                 Stores.persistentWindowStore(ProximityProcessor.STORE, props.aisRetention(),
                         props.encounter().maxSkew().multipliedBy(2), true),
                 Serdes.String(), JsonSerde.of(AisPosition.class)));
+        builder.addStateStore(Stores.windowStoreBuilder(
+                Stores.persistentWindowStore(PassClusterProcessor.SMALL_STORE, props.aisRetention(),
+                        java.time.Duration.ofMillis(2 * 60_000), true),
+                Serdes.String(), JsonSerde.of(VesselDetectionEvent.class)));
+        builder.addStateStore(Stores.keyValueStoreBuilder(
+                Stores.persistentKeyValueStore(PassClusterProcessor.PENDING_STORE),
+                Serdes.String(), JsonSerde.of(PendingCluster.class)));
         builder.addStateStore(Stores.keyValueStoreBuilder(
                 Stores.persistentKeyValueStore(EncounterProcessor.STORE),
                 Serdes.String(), JsonSerde.of(EncounterState.class)));
@@ -83,9 +95,30 @@ public final class VesselTrackingTopology {
                 Consumed.with(Serdes.String(), JsonSerde.of(LicensedVessel.class)),
                 Materialized.as("licensed-vessels"));
 
-        KStream<String, VesselDetectionEvent> detections = builder
+        KStream<String, VesselDetectionEvent> received = builder
                 .stream(Topics.VESSEL_DETECTIONS, Consumed.with(Serdes.String(), JsonSerde.of(VesselDetectionEvent.class)))
                 .filter((k, d) -> valid(d), Named.as("valid-detections"));
+
+        // Saiko: small craft alongside a large vessel in the same image. Derived detections rejoin the
+        // stream, so they get the same AIS correlation and licence lookup as the vessel itself.
+        VesselTrackingProperties.SmallCraft smallCraft = props.smallCraft();
+        KStream<String, VesselDetectionEvent> alongside = received
+                .filter((k, d) -> d.smallCraftAlongside() == null, Named.as("not-yet-clustered"))
+                .flatMap((k, d) -> {
+                    if (smallCraft.isSmall(d.lengthM())) {
+                        return cells.cellsWithin(d.lat(), d.lon(), smallCraft.alongsideMeters()).stream()
+                                .map(cell -> org.apache.kafka.streams.KeyValue.pair(cell, d)).toList();
+                    }
+                    return smallCraft.isLarge(d.lengthM())
+                            ? java.util.List.of(org.apache.kafka.streams.KeyValue.pair(cells.cellOf(d.lat(), d.lon()), d))
+                            : java.util.List.of();
+                }, Named.as("by-pass-cell"))
+                .repartition(Repartitioned.<String, VesselDetectionEvent>as("by-cell-pass")
+                        .withKeySerde(Serdes.String()).withValueSerde(JsonSerde.of(VesselDetectionEvent.class))
+                        .withNumberOfPartitions(props.partitions()))
+                .process(() -> new PassClusterProcessor(props), Named.as("pass-cluster"),
+                        PassClusterProcessor.SMALL_STORE, PassClusterProcessor.PENDING_STORE);
+        KStream<String, VesselDetectionEvent> detections = received.merge(alongside);
 
         // Sources like GFW already matched against AIS: no need to correlate again.
         KStream<String, Correlated> preMatched = detections
@@ -177,7 +210,8 @@ public final class VesselTrackingTopology {
         var day = d.detectedAt().atZone(ZoneOffset.UTC).toLocalDate();
         return new DetectionEvent(d.detectionId(), d.sweepId(), Domains.FISHING, d.detectedAt(), day, day,
                 d.lat(), d.lon(), 0, null, null, d.kind() == null ? "SAR_VESSEL" : d.kind(), d.confidence(),
-                new VesselInfo(c.mmsi(), c.aisMatched(), d.lengthM(), licensed(c, reg), d.source()));
+                new VesselInfo(c.mmsi(), c.aisMatched(), d.lengthM(), licensed(c, reg), d.source(), null, null, null,
+                        null, null, null, d.smallCraftAlongside()));
     }
 
     private static boolean valid(VesselDetectionEvent d) {

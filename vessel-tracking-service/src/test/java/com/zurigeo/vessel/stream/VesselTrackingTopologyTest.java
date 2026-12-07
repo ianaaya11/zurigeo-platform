@@ -366,4 +366,64 @@ class VesselTrackingTopologyTest {
         detections.pipeInput("d1", radar("d1", 5.02, -0.81));
         assertThat(out.readKeyValuesToList()).extracting(kv -> kv.key).containsExactly("d1");
     }
+
+    // ---- small craft alongside a large vessel (saiko) -----------------------------------------------
+
+    static VesselDetectionEvent target(String id, String pass, double lat, double lon, double lengthM) {
+        return new VesselDetectionEvent(id, pass, T, lat, lon, lengthM, 0.9, "SAR_VESSEL", null, null, "CLIENT_SAR");
+    }
+
+    java.util.List<DetectionEvent> alongsideOut() {
+        return out.readValuesToList().stream().filter(e -> "SMALL_CRAFT_ALONGSIDE".equals(e.kind())).toList();
+    }
+
+    void passSettles() {
+        driver.advanceWallClockTime(Duration.ofSeconds(65));
+    }
+
+    @Test
+    void canoesAlongsideATrawlerInOneImageProduceADerivedDetectionNamingTheTrawler() {
+        ais.pipeInput("627000050", ping("627000050", T, 4.3001, -1.4001, AisPosition.SHIP_TYPE_FISHING));
+        aisFeedCaughtUp();
+        detections.pipeInput("big", target("big", "pass-7", 4.30, -1.40, 48));
+        detections.pipeInput("c1", target("c1", "pass-7", 4.3008, -1.40, 11));      // ~90 m
+        detections.pipeInput("c2", target("c2", "pass-7", 4.2995, -1.4005, 9));     // ~80 m
+        detections.pipeInput("far", target("far", "pass-7", 4.31, -1.40, 10));       // ~1.1 km: not alongside
+        detections.pipeInput("old", target("old", "pass-6", 4.3002, -1.40, 10));     // another pass
+        assertThat(alongsideOut()).isEmpty();                                        // waits for the pass to settle
+
+        passSettles();
+        var events = alongsideOut();
+        assertThat(events).hasSize(1);
+        DetectionEvent e = events.getFirst();
+        assertThat(e.detectionId()).isEqualTo("alongside:big");
+        assertThat(e.vessel().smallCraftAlongside()).isEqualTo(2);
+        assertThat(e.vessel().mmsi()).isEqualTo("627000050");                       // AIS-correlated like any detection
+        assertThat(e.vessel().licensed()).isFalse();
+        assertThat(e.vessel().lengthM()).isEqualTo(48.0);
+    }
+
+    @Test
+    void canoesAcrossACellBorderAndOnesArrivingDuringTheWaitAreCounted() {
+        aisFeedCaughtUp();
+        detections.pipeInput("big", target("big", "pass-8", 5.0998, -0.60, 35));     // cell row 50
+        detections.pipeInput("c1", target("c1", "pass-8", 5.1003, -0.60, 8));       // row 51, ~55 m away
+        driver.advanceWallClockTime(Duration.ofSeconds(30));
+        detections.pipeInput("c2", target("c2", "pass-8", 5.0996, -0.6002, 8));     // later in the burst
+        passSettles();
+        var e = alongsideOut().getFirst();
+        assertThat(e.vessel().smallCraftAlongside()).isEqualTo(2);
+        assertThat(e.vessel().aisMatched()).isFalse();                               // a dark mother vessel
+    }
+
+    @Test
+    void canoesOnTheirOwnOrNextToMidSizedBoatsProduceNothingExtra() {
+        aisFeedCaughtUp();
+        detections.pipeInput("c1", target("c1", "pass-9", 4.50, -1.00, 9));
+        detections.pipeInput("c2", target("c2", "pass-9", 4.5005, -1.00, 10));
+        detections.pipeInput("mid", target("mid", "pass-9", 4.5002, -1.0002, 17));  // neither small nor large
+        detections.pipeInput("big", target("big", "pass-9", 4.60, -1.00, 50));      // canoes are 11 km away
+        passSettles();
+        assertThat(alongsideOut()).isEmpty();
+    }
 }

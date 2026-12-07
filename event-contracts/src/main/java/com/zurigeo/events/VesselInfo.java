@@ -16,10 +16,11 @@ package com.zurigeo.events;
  * @param trackPattern    shape of a loitering track: one of the {@code PATTERN_*} constants
  * @param partnerMmsi     AIS_ENCOUNTER only: the other vessel in the meeting
  * @param partnerShipType AIS_ENCOUNTER only: the ship type the other vessel declares
+ * @param smallCraftAlongside SMALL_CRAFT_ALONGSIDE only: small targets next to this vessel in the same image
  */
 public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolean licensed, String source,
                          Integer shipType, Double speedKnots, Integer loiterMinutes, String trackPattern,
-                         String partnerMmsi, Integer partnerShipType) {
+                         String partnerMmsi, Integer partnerShipType, Integer smallCraftAlongside) {
 
     public static final int SHIP_TYPE_FISHING = 30;
 
@@ -32,7 +33,19 @@ public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolea
 
     /** Convenience for satellite detections, which carry no behaviour fields. */
     public VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolean licensed, String source) {
-        this(mmsi, aisMatched, lengthM, licensed, source, null, null, null, null, null, null);
+        this(mmsi, aisMatched, lengthM, licensed, source, null, null, null, null, null, null, null);
+    }
+
+    /** Convenience for AIS behaviour detections (loitering, encounters). */
+    public VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolean licensed, String source,
+                      Integer shipType, Double speedKnots, Integer loiterMinutes, String trackPattern,
+                      String partnerMmsi, Integer partnerShipType) {
+        this(mmsi, aisMatched, lengthM, licensed, source, shipType, speedKnots, loiterMinutes, trackPattern,
+                partnerMmsi, partnerShipType, null);
+    }
+
+    public boolean hasSmallCraftAlongside() {
+        return smallCraftAlongside != null && smallCraftAlongside > 0;
     }
 
     public boolean isDark() {
@@ -62,6 +75,6 @@ public record VesselInfo(String mmsi, Boolean aisMatched, Double lengthM, Boolea
     /** Same vessel evidence with the register lookup result filled in. */
     public VesselInfo withLicensed(Boolean licensed) {
         return new VesselInfo(mmsi, aisMatched, lengthM, licensed, source, shipType, speedKnots, loiterMinutes,
-                trackPattern, partnerMmsi, partnerShipType);
+                trackPattern, partnerMmsi, partnerShipType, smallCraftAlongside);
     }
 }

@@ -10,6 +10,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *                             Must exceed the furthest a vessel can move within {@code matchWindow}.
  * @param matchWindow          an AIS report within this much time of the image can match it
  * @param baseToleranceMeters  position error allowed for a stationary vessel (radar + AIS GPS error)
+ * @param maxLengthRatio       when both the image and AIS give a length, a larger ratio between them rules
+ *                             the match out (a 9 m canoe next to a 52 m trawler must not take its MMSI).
+ *                             Generous, because radar length estimates are rough
  * @param defaultSpeedKnots    assumed speed when an AIS report has none
  * @param maxSpeedKnots        upper bound used to size the border fan-out
  * @param maxWait              how long to wait for the AIS feed to catch up before emitting
@@ -23,12 +26,14 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param loiterMinReports     minimum AIS reports in the stretch (guards against two lonely pings)
  * @param track                how a loitering track's shape is classified
  * @param encounter            when two vessels count as meeting at sea
+ * @param smallCraft           small boats next to a large vessel in one image (saiko)
  */
 @ConfigurationProperties("zurigeo.vessel")
 public record VesselTrackingProperties(
         @DefaultValue("0.1") double cellDegrees,
         @DefaultValue("10m") Duration matchWindow,
         @DefaultValue("500") double baseToleranceMeters,
+        @DefaultValue("2.0") double maxLengthRatio,
         @DefaultValue("10") double defaultSpeedKnots,
         @DefaultValue("25") double maxSpeedKnots,
         @DefaultValue("30m") Duration maxWait,
@@ -40,7 +45,8 @@ public record VesselTrackingProperties(
         @DefaultValue("30m") Duration loiterMaxGap,
         @DefaultValue("4") int loiterMinReports,
         @DefaultValue Track track,
-        @DefaultValue Encounter encounter) {
+        @DefaultValue Encounter encounter,
+        @DefaultValue SmallCraft smallCraft) {
 
     public VesselTrackingProperties {
         double maxTravelMeters = baseToleranceMeters + knotsToMps(maxSpeedKnots) * matchWindow.toSeconds();
@@ -77,6 +83,41 @@ public record VesselTrackingProperties(
     }
 
     /**
+     * Small craft alongside a large vessel in one image: catch being passed to canoes (saiko), which no
+     * AIS-based rule can see because canoes don't broadcast. Needs a source that resolves small boats
+     * (high-resolution radar or optical); Sentinel-1 misses most of them.
+     *
+     * @param maxLengthM      a target shorter than this is small craft (canoe size)
+     * @param largeMinLengthM a target at least this long is a possible mother vessel
+     * @param alongsideMeters small craft within this distance of the large target count as alongside
+     * @param settle          wait this long (wall clock) for the rest of the pass before counting
+     */
+    public record SmallCraft(
+            @DefaultValue("15") double maxLengthM,
+            @DefaultValue("20") double largeMinLengthM,
+            @DefaultValue("200") double alongsideMeters,
+            @DefaultValue("1m") Duration settle) {
+
+        public SmallCraft {
+            if (maxLengthM > largeMinLengthM) {
+                throw new IllegalStateException("zurigeo.vessel.small-craft: max-length-m must not exceed large-min-length-m");
+            }
+        }
+
+        public static SmallCraft defaults() {
+            return new SmallCraft(15, 20, 200, Duration.ofMinutes(1));
+        }
+
+        public boolean isSmall(Double lengthM) {
+            return lengthM != null && lengthM < maxLengthM;
+        }
+
+        public boolean isLarge(Double lengthM) {
+            return lengthM != null && lengthM >= largeMinLengthM;
+        }
+    }
+
+    /**
      * Two vessels meeting at sea (possible transshipment): both slow, close together, for a long time.
      *
      * @param maxDistanceMeters within this distance of each other
@@ -100,9 +141,9 @@ public record VesselTrackingProperties(
     }
 
     public static VesselTrackingProperties defaults() {
-        return new VesselTrackingProperties(0.1, Duration.ofMinutes(10), 500, 10, 25, Duration.ofMinutes(30),
+        return new VesselTrackingProperties(0.1, Duration.ofMinutes(10), 500, 2.0, 10, 25, Duration.ofMinutes(30),
                 Duration.ofDays(7), Duration.ofSeconds(5), 3, 5, Duration.ofHours(2), Duration.ofMinutes(30), 4,
-                Track.defaults(), Encounter.defaults());
+                Track.defaults(), Encounter.defaults(), SmallCraft.defaults());
     }
 
     public static double knotsToMps(double knots) {

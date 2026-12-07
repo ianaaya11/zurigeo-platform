@@ -3,6 +3,7 @@ package com.zurigeo.enforcement.detection;
 import static com.zurigeo.enforcement.support.Fixtures.DAY;
 import static com.zurigeo.enforcement.support.Fixtures.active;
 import static com.zurigeo.enforcement.support.Fixtures.ais;
+import static com.zurigeo.enforcement.support.Fixtures.alongside;
 import static com.zurigeo.enforcement.support.Fixtures.dark;
 import static com.zurigeo.enforcement.support.Fixtures.encounter;
 import static com.zurigeo.enforcement.support.Fixtures.loitering;
@@ -229,6 +230,67 @@ class ScreeningTest {
         }
 
         @Nested
+        class SmallCraft {
+
+            private final Zone port = active("GH-TEMA-ANCH", ZoneType.PORT_AREA);
+
+            @Test
+            void aCanoeWithNoAisIsNotALeadInTheIezOrOpenEez() {
+                for (var zones : List.of(List.of(eez, iez), List.of(eez))) {
+                    Verdict v = screening.screen(vessel("s1", 5.0, -0.8, dark(9)), zones);
+                    assertThat(v.outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+                    assertThat(v.message()).contains("canoes don't carry AIS");
+                }
+                // Larger hulls keep the old rule: 15 m is the boundary.
+                assertThat(screening.screen(vessel("s2", 5.0, -0.8, dark(15)), List.of(eez, iez)).alertType())
+                        .isEqualTo(AlertType.DARK_VESSEL_IEZ);
+            }
+
+            @Test
+            void canoesStillCountInProtectedAreasAndClosedSeasons() {
+                assertThat(screening.screen(vessel("s1", 5.0, -0.8, dark(9)), List.of(eez, iez, mpa)).alertType())
+                        .isEqualTo(AlertType.DARK_VESSEL_MPA);
+                Zone season = zone("CS-2026", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE, DAY.minusDays(10),
+                        DAY.plusDays(20));
+                assertThat(screening.screen(vessel("s2", 5.0, -0.8, dark(9)), List.of(eez, iez, season)).alertType())
+                        .isEqualTo(AlertType.CLOSED_SEASON_ACTIVITY);
+            }
+
+            @Test
+            void canoesAlongsideAnUnlicensedTrawlerAreAHighSaikoLead() {
+                Verdict v = screening.screen(vessel("a1", 4.3, -1.4, alongside("627000050", true, false, 3)),
+                        List.of(eez));
+                assertThat(v.alertType()).isEqualTo(AlertType.SAIKO_SUSPECTED);
+                assertThat(v.severity()).isEqualTo(Severity.HIGH);
+                assertThat(v.message()).contains("MMSI 627000050").contains("not on the licensed-vessel register")
+                        .contains("3 small craft alongside").contains("saiko");
+            }
+
+            @Test
+            void severityDependsOnWhatTheLargeVesselIs() {
+                // Licensed trawlers may not tranship at sea either; a dark mother vessel is worse, not better.
+                assertThat(screening.screen(vessel("a1", 4.3, -1.4, alongside("1", true, true, 2)), List.of(eez))
+                        .severity()).isEqualTo(Severity.HIGH);
+                assertThat(screening.screen(vessel("a2", 4.3, -1.4, alongside(null, false, null, 2)), List.of(eez))
+                        .severity()).isEqualTo(Severity.HIGH);
+                // AIS-visible but not known to fish (e.g. a cargo ship canoes come alongside to trade).
+                assertThat(screening.screen(vessel("a3", 4.3, -1.4, alongside("636000001", true, null, 2)),
+                        List.of(eez)).severity()).isEqualTo(Severity.MEDIUM);
+            }
+
+            @Test
+            void inPortItIsNotFlaggedAndRepeatsByOneVesselLandOnOneAlert() {
+                assertThat(screening.screen(vessel("a1", 5.0, -0.8, alongside("1", true, false, 2)),
+                        List.of(eez, port)).outcome()).isEqualTo(Outcome.NOT_FLAGGED);
+                String a = screening.screen(vessel("a2", 4.3, -1.4, alongside("1", true, false, 2)), List.of(eez))
+                        .alertKey();
+                String b = screening.screen(vessel("a3", 3.9, -2.4, alongside("1", true, false, 5)), List.of(eez))
+                        .alertKey();
+                assertThat(a).isEqualTo(b).endsWith("MMSI:1");
+            }
+        }
+
+        @Nested
         class Encounters {
 
             private final Zone port = active("GH-TEMA-ANCH", ZoneType.PORT_AREA);
@@ -315,7 +377,8 @@ class ScreeningTest {
         @Test
         void alertsNeverCallAVesselIllegal() {
             for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0), loitering("1", 70, null, 150),
-                    loitering("1", 70, null, 150, "MANOEUVRING"), encounter("1", 30, false, "2", 70, 150))) {
+                    loitering("1", 70, null, 150, "MANOEUVRING"), encounter("1", 30, false, "2", 70, 150),
+                    alongside("1", true, false, 2), alongside(null, false, null, 2), dark(9))) {
                 for (var zones : List.of(List.of(eez), List.of(eez, iez), List.of(eez, mpa))) {
                     String msg = screening.screen(vessel("v", 5.0, -0.8, v), zones).message();
                     assertThat(msg.toLowerCase()).doesNotContain("illegal");

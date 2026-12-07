@@ -99,6 +99,9 @@ public class Detection {
     @Column(name = "partner_ship_type")
     private Integer partnerShipType;
 
+    @Column(name = "small_craft_alongside")
+    private Integer smallCraftAlongside;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Outcome outcome;
@@ -142,6 +145,7 @@ public class Detection {
             this.trackPattern = v.trackPattern();
             this.partnerMmsi = v.partnerMmsi();
             this.partnerShipType = v.partnerShipType();
+            this.smallCraftAlongside = v.smallCraftAlongside();
         }
         this.outcome = verdict.outcome();
         this.zone = verdict.zone();
@@ -173,6 +177,7 @@ public class Detection {
     public String getTrackPattern() { return trackPattern; }
     public String getPartnerMmsi() { return partnerMmsi; }
     public Integer getPartnerShipType() { return partnerShipType; }
+    public Integer getSmallCraftAlongside() { return smallCraftAlongside; }
     public Outcome getOutcome() { return outcome; }
     public Zone getZone() { return zone; }
     public Alert getAlert() { return alert; }

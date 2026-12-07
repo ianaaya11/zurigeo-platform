@@ -13,6 +13,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param escalateAfter       occurrences on one hotspot before severity steps up
  * @param industrialLengthM   vessels at least this long with unknown AIS status inside the IEZ or an
  *                            MPA are leads (the IEZ is reserved for artisanal canoes)
+ * @param smallCraftMaxLengthM radar/optical targets shorter than this are canoe-sized. Canoes carry no
+ *                            AIS, so "no AIS match" is expected of them and is not a lead by itself
  */
 @ConfigurationProperties("zurigeo.screening")
 public record ScreeningProperties(
@@ -21,7 +23,8 @@ public record ScreeningProperties(
         @DefaultValue("0.01") double miningCellDegrees,
         @DefaultValue("0.05") double fishingCellDegrees,
         @DefaultValue("3") int escalateAfter,
-        @DefaultValue("20") double industrialLengthM) {
+        @DefaultValue("20") double industrialLengthM,
+        @DefaultValue("15") double smallCraftMaxLengthM) {
 
     public ScreeningProperties {
         if (minConfidence < 0 || minConfidence > 1) {
@@ -30,12 +33,15 @@ public record ScreeningProperties(
         if (miningCellDegrees <= 0 || fishingCellDegrees <= 0) {
             throw new IllegalStateException("zurigeo.screening cell sizes must be positive");
         }
+        if (smallCraftMaxLengthM > industrialLengthM) {
+            throw new IllegalStateException("zurigeo.screening.small-craft-max-length-m must not exceed industrial-length-m");
+        }
         if (escalateAfter < 2) {
             throw new IllegalStateException("zurigeo.screening.escalate-after must be at least 2");
         }
     }
 
     public static ScreeningProperties defaults() {
-        return new ScreeningProperties(0.5, 0.05, 0.01, 0.05, 3, 20);
+        return new ScreeningProperties(0.5, 0.05, 0.01, 0.05, 3, 20, 15);
     }
 }
