@@ -5,6 +5,7 @@ import static com.zurigeo.enforcement.support.Fixtures.active;
 import static com.zurigeo.enforcement.support.Fixtures.ais;
 import static com.zurigeo.enforcement.support.Fixtures.dark;
 import static com.zurigeo.enforcement.support.Fixtures.mining;
+import static com.zurigeo.enforcement.support.Fixtures.unknownAis;
 import static com.zurigeo.enforcement.support.Fixtures.vessel;
 import static com.zurigeo.enforcement.support.Fixtures.zone;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -140,6 +141,24 @@ class ScreeningTest {
         }
 
         @Test
+        void largeVesselWithUnknownAisInRestrictedZoneIsAMediumLead() {
+            Verdict v = screening.screen(vessel("v1", 5.0, -0.8, unknownAis(45.0)), List.of(eez, iez));
+            assertThat(v.alertType()).isEqualTo(AlertType.AIS_UNKNOWN_RESTRICTED);
+            assertThat(v.severity()).isEqualTo(Severity.MEDIUM);
+            assertThat(v.message()).contains("AIS status unknown").doesNotContain("no AIS match");
+        }
+
+        @Test
+        void unknownAisIsNotFlaggedForSmallVesselsOrOpenEez() {
+            assertThat(screening.screen(vessel("v1", 5.0, -0.8, unknownAis(12.0)), List.of(eez, iez)).outcome())
+                    .isEqualTo(Outcome.NOT_FLAGGED);                         // canoe-sized: what the IEZ is for
+            assertThat(screening.screen(vessel("v2", 5.0, -0.8, unknownAis(null)), List.of(eez, mpa)).outcome())
+                    .isEqualTo(Outcome.NOT_FLAGGED);                         // no size estimate: too little evidence
+            assertThat(screening.screen(vessel("v3", 4.0, -1.0, unknownAis(45.0)), List.of(eez)).outcome())
+                    .isEqualTo(Outcome.NOT_FLAGGED);                         // open EEZ: no restriction applies
+        }
+
+        @Test
         void closedSeasonOnlyAppliesInsideItsDates() {
             Zone season = zone("CS-2026", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE, DAY.minusDays(10), DAY.plusDays(20));
             Zone pastSeason = zone("CS-2025", ZoneType.CLOSED_SEASON, ZoneStatus.ACTIVE,
@@ -168,7 +187,7 @@ class ScreeningTest {
 
         @Test
         void alertsNeverCallAVesselIllegal() {
-            for (var v : List.of(dark(40), ais("1", false))) {
+            for (var v : List.of(dark(40), ais("1", false), unknownAis(40.0))) {
                 for (var zones : List.of(List.of(eez), List.of(eez, iez), List.of(eez, mpa))) {
                     String msg = screening.screen(vessel("v", 5.0, -0.8, v), zones).message();
                     assertThat(msg.toLowerCase()).doesNotContain("illegal");

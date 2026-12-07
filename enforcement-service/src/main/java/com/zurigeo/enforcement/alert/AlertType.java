@@ -11,6 +11,8 @@ public enum AlertType {
     DARK_VESSEL_MPA(Domain.FISHING),
     DARK_VESSEL_EEZ(Domain.FISHING),
     UNLICENSED_VESSEL(Domain.FISHING),
+    /** Large vessel in a restricted zone, but no AIS data to compare against (coverage gap). */
+    AIS_UNKNOWN_RESTRICTED(Domain.FISHING),
     CLOSED_SEASON_ACTIVITY(Domain.FISHING);
 
     private final Domain domain;

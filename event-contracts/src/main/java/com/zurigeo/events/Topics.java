@@ -14,6 +14,8 @@ public final class Topics {
     public static final String VESSEL_DETECTIONS = "zurigeo.vessel-detections.v1";
     /** AIS position reports, keyed by MMSI. */
     public static final String AIS_POSITIONS = "zurigeo.ais-positions.v1";
+    /** Fisheries Commission licensed-vessel register, keyed by MMSI. Compacted: latest entry per vessel. */
+    public static final String LICENSED_VESSELS = "zurigeo.licensed-vessels.v1";
     /** Alerts raised or escalated by the enforcement service. */
     public static final String ALERTS = "zurigeo.alerts.v1";
     /** Enforcement-case lifecycle changes. */

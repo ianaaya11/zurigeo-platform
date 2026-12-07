@@ -1,6 +1,6 @@
-# Local stack: PostGIS, Kafka (KRaft, no ZooKeeper) and both services.
+# Local stack: PostGIS, Kafka (KRaft, no ZooKeeper) and the three services.
 #   ./gradlew build -x test && docker compose up --build
-# Host ports (override via env): enforcement 8080, notification 8081, Postgres 5433 (avoids a local
+# Host ports (override via env): enforcement 8080, notification 8081, vessel-tracking 8082, Postgres 5433 (avoids a local
 # Postgres on 5432), Kafka 9092. Containers talk to each other on the compose network.
 
 services:
@@ -64,6 +64,17 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ZURIGEO_NOTIFY_WEBHOOK_URL: ${ZURIGEO_NOTIFY_WEBHOOK_URL:-}   # optional Slack/Teams webhook
     ports: ["${NOTIFICATION_PORT:-8081}:8081"]
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  vessel-tracking-service:
+    build:
+      context: .
+      args: { SERVICE: vessel-tracking-service }
+    image: zurigeo/vessel-tracking-service:local
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    ports: ["${VESSEL_TRACKING_PORT:-8082}:8082"]
     depends_on:
       kafka: { condition: service_healthy }
 

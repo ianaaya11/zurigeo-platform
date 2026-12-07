@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end demo against the docker compose stack:
-#   zones -> detections (REST + Kafka) -> alerts -> escalation -> case workflow -> audit -> notifications
+#   zones -> mining detections (REST) -> vessels (radar + AIS via Kafka Streams) -> alerts
+#   -> escalation -> case workflow -> audit -> notifications
 #
 #   ./gradlew build -x test && docker compose up --build -d && ./scripts/demo.sh
 #
@@ -61,18 +62,50 @@ for i in 1 2 3; do
 done
 call GET "/api/alerts/$ALERT" "$ANALYST" | jq -r '"  alert #\(.id): \(.occurrences) occurrences, severity \(.severity)"'
 
-bold "Dark vessel inside the IEZ, published to Kafka (as the Python/GFW ingester would)"
-VESSEL="{\"detectionId\":\"sar-$RUN\",\"sweepId\":\"gfw-$RUN\",\"domain\":\"FISHING\",\"detectedAt\":\"${DAY}T06:12:00Z\",
-  \"imageryStart\":\"$DAY\",\"imageryEnd\":\"$DAY\",\"lat\":5.02,\"lon\":-0.81,\"areaKm2\":0,\"kind\":\"SAR_VESSEL\",
-  \"confidence\":0.93,\"vessel\":{\"aisMatched\":false,\"lengthM\":42,\"source\":\"GFW_SAR\"}}"
-echo "$VESSEL" | tr -d '\n' | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
-  --bootstrap-server localhost:9092 --topic zurigeo.detections.v1
-for _ in $(seq 1 20); do
-  DARK=$(call GET "/api/detections?domain=FISHING&size=50" "$ANALYST" \
-    | jq -r --arg id "sar-$RUN" '.content[] | select(.detectionId == $id) | .alertId')
-  [ -n "$DARK" ] && break; sleep 1
+bold "Vessels: radar + AIS + licence register -> vessel-tracking-service (Kafka Streams) -> enforcement"
+T=$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ)          # image taken an hour ago
+LATER=$(date -u -v-45M +%Y-%m-%dT%H:%M:%SZ)     # AIS feed has moved past the match window
+produce() {                                     # produce TOPIC < "key|json" lines
+  docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
+    --topic "$1" --property parse.key=true --property key.separator='|' > /dev/null
+}
+radar() {                                       # radar ID LAT LON LENGTH
+  echo "$1|{\"detectionId\":\"$1\",\"sweepId\":\"pass-$RUN\",\"detectedAt\":\"$T\",\"lat\":$2,\"lon\":$3,\"lengthM\":$4,\"confidence\":0.93,\"kind\":\"SAR_VESSEL\",\"source\":\"CLIENT_SAR\"}"
+}
+ping() {                                        # ping MMSI TIME LAT LON SHIPTYPE
+  echo "$1|{\"mmsi\":\"$1\",\"timestamp\":\"$2\",\"lat\":$3,\"lon\":$4,\"speedKnots\":3,\"courseDeg\":120,\"shipType\":$5,\"vesselName\":\"VESSEL $1\"}"
+}
+echo '627000001|{"mmsi":"627000001","vesselName":"Nana Ama","licenceNumber":"FV-2026-11","gear":"TRAWL","validFrom":"2026-01-01"}' \
+  | produce zurigeo.licensed-vessels.v1
+{
+  ping 627000001 "$T" 4.2003 -1.5002 30        # licensed trawler, broadcasting
+  ping 627000002 "$T" 4.4003 -1.2002 30        # fishing vessel NOT on the register
+  ping 627000001 "$LATER" 4.2003 -1.5002 30    # later reports in each cell: the feed has caught up
+  ping 627000002 "$LATER" 4.4003 -1.2002 30
+  ping 636000009 "$LATER" 5.0503 -0.8102 70    # a cargo ship passing the IEZ cell later (no match)
+} | produce zurigeo.ais-positions.v1
+{
+  radar "sar-dark-$RUN"  5.02 -0.81 42         # no AIS anywhere near: dark, inside the IEZ
+  radar "sar-unlic-$RUN" 4.40 -1.20 38         # matches 627000002
+  radar "sar-lic-$RUN"   4.20 -1.50 55         # matches 627000001
+} | produce zurigeo.vessel-detections.v1
+
+outcome() {                                     # wait until enforcement has screened a detection
+  for _ in $(seq 1 30); do
+    local r
+    r=$(call GET "/api/detections?domain=FISHING&size=100" "$ANALYST" \
+      | jq -c --arg id "$1" '.content[] | select(.detectionId == $id)')
+    [ -n "$r" ] && { echo "$r"; return; }; sleep 1
+  done
+  echo '{}'
+}
+for id in "sar-dark-$RUN" "sar-unlic-$RUN" "sar-lic-$RUN"; do
+  outcome "$id" | jq -r '"  \(.detectionId): AIS matched=\(.aisMatched) mmsi=\(.mmsi) licensed=\(.vesselLicensed) -> \(.outcome)"'
 done
-call GET "/api/alerts/$DARK" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n  \(.message)"'
+DARK=$(outcome "sar-dark-$RUN" | jq -r .alertId)
+UNLIC=$(outcome "sar-unlic-$RUN" | jq -r .alertId)
+call GET "/api/alerts/$DARK" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
+call GET "/api/alerts/$UNLIC" "$ANALYST" | jq -r '"  alert #\(.id) [\(.severity)] \(.type)\n    \(.message)"'
 
 bold "Case workflow"
 CASE=$(call POST /api/cases "$ANALYST" "{\"alertId\":$DARK,\"notes\":\"Request Navy patrol check\"}" | jq -r .id)
@@ -95,6 +128,6 @@ call GET "/api/cases/$CASE/history" "$ANALYST" \
 
 bold "Notifications sent (notification-service log channel)"
 sleep 2
-docker compose logs notification-service 2>/dev/null | grep 'notifications' | tail -6 | sed 's/^.*notifications *: /  /'
+docker compose logs notification-service 2>/dev/null | grep 'notifications' | tail -8 | sed 's/^.*notifications *: /  /'
 
 bold "Done. API docs: $API/swagger-ui.html"

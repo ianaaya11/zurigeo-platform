@@ -101,6 +101,15 @@ public class Screening {
             return flag(d, AlertType.DARK_VESSEL_EEZ, Severity.MEDIUM, eez.orElse(inForce.getFirst()),
                     "%s with no AIS match in Ghana's EEZ on %s".formatted(vessel, window(d)));
         }
+        // No AIS data for this pass (coverage gap): not "dark", but a large hull in a restricted zone
+        // is still worth a look. MEDIUM, because the evidence is weaker than a confirmed non-match.
+        Optional<Zone> restricted = iez.or(() -> mpa);
+        if (v.aisMatched() == null && restricted.isPresent()
+                && v.lengthM() != null && v.lengthM() >= props.industrialLengthM()) {
+            return flag(d, AlertType.AIS_UNKNOWN_RESTRICTED, Severity.MEDIUM, restricted.get(),
+                    "%s inside %s; AIS status unknown (no AIS coverage for this pass) on %s"
+                            .formatted(vessel, restricted.get().getName(), window(d)));
+        }
         if (Boolean.FALSE.equals(v.licensed())) {
             return flag(d, AlertType.UNLICENSED_VESSEL, Severity.HIGH, iez.or(() -> mpa).orElse(inForce.getFirst()),
                     "%s broadcasting AIS but not on the licensed-vessel register, on %s".formatted(vessel, window(d)));
@@ -141,12 +150,11 @@ public class Screening {
     }
 
     private static String describe(VesselInfo v) {
-        String how = switch (v.source() == null ? "" : v.source()) {
-            case "GFW_SAR" -> "Vessel detected by radar";
-            case "GFW_SENTINEL2" -> "Vessel detected by optical imagery";
-            case "AIS" -> "Vessel";
-            default -> "Vessel detected";
-        };
+        String source = v.source() == null ? "" : v.source().toUpperCase(Locale.ROOT);
+        String how = source.endsWith("SAR") ? "Vessel detected by radar"              // GFW_SAR, CLIENT_SAR, ...
+                : source.endsWith("SENTINEL2") || source.endsWith("OPTICAL") ? "Vessel detected by optical imagery"
+                : source.equals("AIS") ? "Vessel"
+                : "Vessel detected";
         StringBuilder sb = new StringBuilder(how);
         if (v.lengthM() != null) {
             sb.append(String.format(Locale.ROOT, " (~%.0f m)", v.lengthM()));

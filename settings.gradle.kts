@@ -5,4 +5,4 @@ plugins {
 
 rootProject.name = "ghana-minerals-geodata"
 
-include("event-contracts", "enforcement-service", "notification-service")
+include("event-contracts", "enforcement-service", "notification-service", "vessel-tracking-service")

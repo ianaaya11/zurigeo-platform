@@ -30,11 +30,12 @@ flowchart LR
         C[(zurigeo.cases.v1)]
         VD[(zurigeo.vessel-detections.v1)]
         AIS[(zurigeo.ais-positions.v1)]
+        REG[(zurigeo.licensed-vessels.v1)]
     end
     subgraph Java
         ENF["enforcement-service<br/>Spring Boot + PostGIS"]
         NOT["notification-service"]
-        VT["vessel-tracking-service<br/>Kafka Streams (planned)"]
+        VT["vessel-tracking-service<br/>Kafka Streams"]
     end
     PG[(PostgreSQL + PostGIS)]
 
@@ -42,6 +43,7 @@ flowchart LR
     GFW --> VD
     VD --> VT
     AIS --> VT
+    REG --> VT
     VT --> D
     D --> ENF
     ENF -- poison records --> DLT
@@ -56,7 +58,7 @@ flowchart LR
 | [`event-contracts`](event-contracts) | Versioned Kafka event records shared by every service (`DetectionEvent`, `AlertEvent`, `CaseEvent`, topic names). Plain Java, no framework. |
 | [`enforcement-service`](enforcement-service) | Zones (PostGIS), screening rules, alert deduplication and escalation, case workflow, audit, JWT security, REST API. |
 | [`notification-service`](notification-service) | Routes HIGH alerts to the duty team and case assignments to the officer. Pluggable channels (log, Slack/Teams webhook). |
-| `vessel-tracking-service` | *Planned.* Kafka Streams windowed join of radar detections with AIS and the licensed-vessel register. |
+| [`vessel-tracking-service`](vessel-tracking-service) | Kafka Streams: space-time join of radar detections with AIS, then a licence lookup against the licensed-vessel register. Emits FISHING detections to enforcement. |
 
 Satellite processing stays in Python, where the Earth Engine and GFW tooling lives. Java owns the
 transactional, rule-heavy and multi-user parts.
@@ -67,18 +69,23 @@ Requires Docker, JDK 21 (or let Gradle download one) and `jq` for the demo.
 
 ```bash
 ./gradlew build -x test            # build the service jars
-docker compose up --build -d       # PostGIS, Kafka (KRaft), both services
+docker compose up --build -d       # PostGIS, Kafka (KRaft), the three services
 ./scripts/demo.sh                  # end-to-end walkthrough (about 30 s)
 ```
 
-The demo creates zones, submits mining detections over REST and a dark vessel over Kafka, escalates
-a hotspot, runs a case from REPORTED to CLOSED (including a rejected officer action), and prints the
-audit trail and the notifications that were sent:
+The demo creates zones, submits mining detections over REST, publishes radar detections, AIS reports
+and a licence register over Kafka, escalates a hotspot, runs a case from REPORTED to CLOSED (including
+a rejected officer action), and prints the audit trail and the notifications that were sent:
 
 ```
-== Dark vessel inside the IEZ, published to Kafka (as the Python/GFW ingester would)
+== Vessels: radar + AIS + licence register -> vessel-tracking-service (Kafka Streams) -> enforcement
+  sar-dark-…:  AIS matched=false mmsi=null      licensed=null  -> FLAGGED
+  sar-unlic-…: AIS matched=true  mmsi=627000002 licensed=false -> FLAGGED
+  sar-lic-…:   AIS matched=true  mmsi=627000001 licensed=true  -> NOT_FLAGGED
   alert #3 [HIGH] DARK_VESSEL_IEZ
-  Vessel detected by radar (~42 m) with no AIS match inside the Inshore Exclusive Zone (GH-IEZ) on 2026-12-07
+    Vessel detected by radar (~42 m) with no AIS match inside the Inshore Exclusive Zone (GH-IEZ) on 2026-12-07
+  alert #4 [HIGH] UNLICENSED_VESSEL
+    Vessel detected by radar (~38 m) MMSI 627000002 broadcasting AIS but not on the licensed-vessel register
 
 == Case workflow
   analyst opened case #1 (alert is now ACKNOWLEDGED)
@@ -105,6 +112,7 @@ not the legal boundaries.
 | FISHING | vessel present during a closed season | `CLOSED_SEASON_ACTIVITY`, HIGH |
 | FISHING | no AIS match, elsewhere in the EEZ | `DARK_VESSEL_EEZ`, MEDIUM |
 | FISHING | broadcasting AIS but not on the licensed-vessel register | `UNLICENSED_VESSEL`, HIGH |
+| FISHING | vessel ≥ 20 m inside the IEZ or an MPA, AIS status unknown (coverage gap) | `AIS_UNKNOWN_RESTRICTED`, MEDIUM |
 | FISHING | outside every zone | `OUTSIDE_JURISDICTION` |
 
 - **Judged on imagery dates, not today.** Ground mined while a licence was live is not flagged after
@@ -114,6 +122,45 @@ not the legal boundaries.
   a resolved hotspot reopens it.
 - **One zone table for every boundary type.** A closed season is a zone whose validity window *is*
   the season, so the yearly dates are data, not code.
+
+## Vessel correlation (Kafka Streams)
+
+`vessel-tracking-service` decides, for each radar detection, whether an AIS-broadcasting vessel was
+there, and whether that vessel is licensed:
+
+- **Spatial join on a keyed stream.** Kafka joins by key, so both streams are re-keyed by a ~11 km
+  grid cell. An AIS report near a cell border is also sent to the neighbouring cell (1 to 4 cells, not
+  9), so a match across a border is never missed.
+- **Plausibility, not just proximity.** An AIS report matches if it is within ±10 min of the image and
+  within the distance the vessel could have travelled at its reported speed (plus GPS/radar error).
+- **Waits for late AIS, then decides.** A detection is held in a state store until the AIS feed's
+  event time passes the end of its window, then it is *matched* or *dark*. If the AIS feed stalls for
+  30 min it goes out as *AIS status unknown*. Calling it "dark" without AIS data would manufacture leads.
+- **Licence status only when known.** On the register: valid on the day or not. A fishing vessel (AIS
+  ship type 30) not on the register: unlicensed. Cargo ships and unknown ship types: `null`. Otherwise
+  every passing tanker would be an "unlicensed vessel".
+- **Sources that already match AIS** (Global Fishing Watch does) skip correlation and go straight to the
+  licence lookup. Any other radar or optical source works by publishing `VesselDetectionEvent`s.
+- **Exactly-once** (`exactly_once_v2`): state, output and offsets commit atomically, so a restart can't
+  double-emit or lose a detection. The register is a compacted topic read as a `GlobalKTable`.
+- Tested with `TopologyTestDriver` (no broker): matching, late AIS, border cells, stalled feed,
+  register expiry, cargo ships, malformed input.
+
+## How fast is a vessel flagged?
+
+The software adds seconds to minutes; the satellite data decides the rest.
+
+| Stage | Typical delay |
+|---|---|
+| A satellite passes over the vessel | Sentinel-1: every few days to a week+; commercial SAR: tasked within hours |
+| Image processed and delivered | GFW radar detections: ~5 days; own/commercial radar: ~1–3 hours |
+| AIS correlation | ≤ ~10 min (waits for late AIS); ≤ 30 min if the AIS feed stalls |
+| Screening, alert and notification | seconds |
+
+With Global Fishing Watch data this is **investigative intelligence** (days later: patterns, evidence,
+patrol planning). With tasked commercial radar it is **hours**, fast enough to send a patrol. An
+AIS-visible unlicensed fishing vessel could be flagged in **minutes** by screening AIS positions
+directly (see next steps); dark vessels always need a satellite pass.
 
 ## Design decisions
 
@@ -147,21 +194,26 @@ Stated plainly rather than hidden:
    is logged and lost. The fix is a transactional outbox (table plus relay, or Debezium).
 2. **Notification de-duplication is in memory**, per instance. It stops redelivery duplicates within
    a run, not across restarts. A shared store (Redis or a table) fixes that.
-3. **Unknown AIS status is not flagged.** A large vessel with `aisMatched = null` inside the IEZ is
-   currently treated as not dark. It should become its own "AIS status unknown" lead.
-4. **vessel-tracking-service** (Kafka Streams: radar × AIS windowed join, licensed-vessel register as
-   a `GlobalKTable`, persistent-target detection across passes, offshore-infrastructure exclusion).
-5. Kubernetes manifests for AWS EKS (MSK for Kafka, RDS for Postgres, secrets in Secrets Manager).
+3. **The AIS watermark is per stream task.** A partition whose cells get little AIS traffic advances
+   slowly, so its detections fall back to "AIS status unknown" after 30 min (the safe direction: no
+   false "dark" leads). A feed-wide watermark (heartbeat topic broadcast to every task) would fix it.
+4. **AIS-only fast path:** screen live AIS positions against the register and the IEZ to flag visible
+   unlicensed fishing vessels within minutes, without waiting for a satellite pass.
+5. Persistent-target detection (the same unmatched hull across several passes) and an
+   offshore-infrastructure exclusion layer (Jubilee, TEN and Sankofa platforms are permanent radar targets).
+6. Kubernetes manifests for AWS EKS (MSK for Kafka, RDS for Postgres, secrets in Secrets Manager).
    Liveness and readiness probes are already exposed at `/actuator/health/{liveness,readiness}`.
 
 ## Testing
 
 ```bash
-./gradlew build      # 68 tests; integration tests need Docker
+./gradlew build      # 89 tests; integration tests need Docker
 ```
 
 - **Unit tests:** every screening rule, alert escalation and status transitions, the case state
-  machine, event validation, notification routing and de-duplication.
+  machine, event validation, notification routing and de-duplication, AIS matching and grid cells.
+- **Stream tests (TopologyTestDriver, in memory):** the whole Kafka Streams topology including
+  repartitioning, state stores, wall-clock punctuation and the GlobalKTable join.
 - **Integration tests (Testcontainers, real PostGIS and Kafka):** a detection over Kafka raises an
   alert and publishes the event after commit; redelivery is idempotent; malformed and invalid records
   reach the DLT; mining detections are judged against a real spatial licence; repeat hits escalate;
@@ -170,6 +222,7 @@ Stated plainly rather than hidden:
 ## Tech stack
 
 Java 21 · Spring Boot 4.2 (Web MVC, Data JPA, Security / OAuth2 resource server, Kafka, Actuator) ·
+Kafka Streams (Processor API, state stores, exactly-once) ·
 Hibernate Spatial + JTS · PostgreSQL 17 + PostGIS 3.5 · Flyway · Apache Kafka 4 (KRaft) ·
 Jackson 3 · JUnit 5 + Testcontainers 2 · Gradle (Kotlin DSL) · Docker.
 

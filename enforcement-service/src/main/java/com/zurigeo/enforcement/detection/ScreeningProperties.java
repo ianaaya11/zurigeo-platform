@@ -11,6 +11,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param miningCellDegrees   alert dedup grid for mining (~1.1 km at 0.01 deg)
  * @param fishingCellDegrees  coarser grid for vessels, which move (~5.5 km at 0.05 deg)
  * @param escalateAfter       occurrences on one hotspot before severity steps up
+ * @param industrialLengthM   vessels at least this long with unknown AIS status inside the IEZ or an
+ *                            MPA are leads (the IEZ is reserved for artisanal canoes)
  */
 @ConfigurationProperties("zurigeo.screening")
 public record ScreeningProperties(
@@ -18,7 +20,8 @@ public record ScreeningProperties(
         @DefaultValue("0.05") double miningHighAreaKm2,
         @DefaultValue("0.01") double miningCellDegrees,
         @DefaultValue("0.05") double fishingCellDegrees,
-        @DefaultValue("3") int escalateAfter) {
+        @DefaultValue("3") int escalateAfter,
+        @DefaultValue("20") double industrialLengthM) {
 
     public ScreeningProperties {
         if (minConfidence < 0 || minConfidence > 1) {
@@ -33,6 +36,6 @@ public record ScreeningProperties(
     }
 
     public static ScreeningProperties defaults() {
-        return new ScreeningProperties(0.5, 0.05, 0.01, 0.05, 3);
+        return new ScreeningProperties(0.5, 0.05, 0.01, 0.05, 3, 20);
     }
 }

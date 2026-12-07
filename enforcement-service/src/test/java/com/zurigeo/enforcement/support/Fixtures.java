@@ -49,6 +49,10 @@ public final class Fixtures {
         return new VesselInfo(null, false, lengthM, null, "GFW_SAR");
     }
 
+    public static VesselInfo unknownAis(Double lengthM) {
+        return new VesselInfo(null, null, lengthM, null, "CLIENT_SAR");
+    }
+
     public static VesselInfo ais(String mmsi, Boolean licensed) {
         return new VesselInfo(mmsi, true, 45.0, licensed, "AIS");
     }

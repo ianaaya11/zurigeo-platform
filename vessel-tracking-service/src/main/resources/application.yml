@@ -1,0 +1,37 @@
+spring:
+  application:
+    name: vessel-tracking-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    streams:
+      application-id: vessel-tracking-service
+      state-dir: ${STATE_DIR:/tmp/kafka-streams}
+      properties:
+        processing.guarantee: exactly_once_v2          # state, output and offsets commit atomically
+        deserialization.exception.handler: org.apache.kafka.streams.errors.LogAndContinueExceptionHandler
+        num.standby.replicas: ${STANDBY_REPLICAS:0}     # 1 in production for fast failover
+
+server:
+  port: ${PORT:8082}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+zurigeo:
+  vessel:
+    cell-degrees: 0.1
+    match-window: 10m
+    base-tolerance-meters: 500
+    default-speed-knots: 10
+    max-speed-knots: 25
+    max-wait: 30m
+    ais-retention: 7d
+    punctuate-interval: 5s
+    partitions: 3
